@@ -1,0 +1,8 @@
+# Copy to .dev.vars for local `wrangler dev` only. Never commit the real file.
+FIREBASE_SERVICE_ACCOUNT_JSON={"type":"service_account","project_id":"carftopia","private_key_id":"REPLACE","private_key":"-----BEGIN PRIVATE KEY-----\nREPLACE\n-----END PRIVATE KEY-----\n","client_email":"REPLACE@carftopia.iam.gserviceaccount.com","token_uri":"https://oauth2.googleapis.com/token"}
+RAZORPAY_KEY_SECRET=rzp_test_REPLACE_ME
+RAZORPAY_WEBHOOK_SECRET=REPLACE_WITH_A_LONG_RANDOM_SECRET
+
+# App Check enforcement is set in wrangler.toml (APP_CHECK_ENABLED). For local
+# development set it to "true" there, then register the debug token printed in
+# the browser console under App Check → Apps → Manage debug tokens.

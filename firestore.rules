@@ -1,0 +1,105 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- shared helpers ----------
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isBoundedString(value, maxLength) {
+      return value is string && value.size() <= maxLength;
+    }
+
+    // ---------- catalogue: public read, server-only write ----------
+    // Prices, stock, active/soldOut are administrative fields. No browser can
+    // write them: the seed script and the Worker's service account bypass rules.
+    match /products/{productId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // ---------- user profile ----------
+    match /users/{uid} {
+      function validProfile() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+          && data.keys().hasAll(['email', 'displayName', 'photoURL', 'updatedAt'])
+          && isBoundedString(data.email, 320)
+          && isBoundedString(data.displayName, 120)
+          && isBoundedString(data.photoURL, 500)
+          && data.updatedAt is timestamp
+          && (!('createdAt' in data) || data.createdAt is timestamp)
+          // The profile email must match the verified Google account when the
+          // token carries one, so it cannot be spoofed client-side.
+          && (!('email' in request.auth.token) || data.email == request.auth.token.email);
+      }
+
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && validProfile();
+      allow delete: if false;
+
+      // ---------- saved addresses ----------
+      match /addresses/{addressId} {
+        function validAddress() {
+          let data = request.resource.data;
+          return data.keys().hasOnly(['fullName', 'phone', 'address', 'city', 'pin', 'createdAt', 'updatedAt'])
+            && data.keys().hasAll(['fullName', 'phone', 'address', 'city', 'pin', 'updatedAt'])
+            && isBoundedString(data.fullName, 80) && data.fullName.size() >= 2
+            && isBoundedString(data.phone, 20)
+            && (data.phone.size() == 0 || data.phone.matches('^[+0-9() -]{7,20}$'))
+            && isBoundedString(data.address, 200) && data.address.size() >= 5
+            && isBoundedString(data.city, 80) && data.city.size() >= 2
+            && isBoundedString(data.pin, 10) && data.pin.matches('^[0-9A-Za-z -]{4,10}$')
+            && data.updatedAt is timestamp
+            && (!('createdAt' in data) || data.createdAt is timestamp);
+        }
+
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && validAddress();
+      }
+
+      // ---------- cart (one document per user) ----------
+      match /cart/{cartId} {
+        function validCart() {
+          let data = request.resource.data;
+          // Rules cannot iterate a list, so per-line item shape and quantity
+          // ranges are enforced by the Worker at checkout
+          // (validateCheckoutBody: 1..99 per line, max 25 lines) and by the
+          // client. Here we pin the document shape, the line count, and the
+          // note length, and forbid every other field.
+          return cartId == 'current'
+            && data.keys().hasOnly(['items', 'note', 'updatedAt'])
+            && data.keys().hasAll(['items', 'note', 'updatedAt'])
+            && data.items is list && data.items.size() <= 25
+            && isBoundedString(data.note, 500)
+            && data.updatedAt is timestamp;
+        }
+
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid) && validCart();
+        // Only the Worker (service account) clears the cart after payment.
+        allow delete: if false;
+      }
+    }
+
+    // ---------- orders ----------
+    // Created, priced, stock-reserved and paid only by the Cloudflare Worker.
+    // Clients may read their own orders and can never write any field.
+    match /orders/{orderId} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    // ---------- server-only idempotency records ----------
+    match /orderEvents/{eventId} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,3191 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  onAuthStateChanged,
+  signOut,
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  doc,
+  getDoc,
+  setDoc,
+  addDoc,
+  deleteDoc,
+  collection,
+  getDocs,
+  serverTimestamp,
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+import {
+  initializeAppCheck,
+  ReCaptchaV3Provider,
+  getToken as getAppCheckToken,
+} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app-check.js";
+import { firebaseConfig } from "./firebase-config.js";
+import { APP_CHECK_SITE_KEY, APP_CHECK_DEBUG_TOKEN } from "./app-check-config.js";
+import { API_BASE_URL } from "./api-config.js";
+
+const firebaseApp = initializeApp(firebaseConfig);
+const auth = getAuth(firebaseApp);
+const db = initializeFirestore(firebaseApp, {
+  localCache: persistentLocalCache({
+    tabManager: persistentMultipleTabManager(),
+  }),
+});
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: "select_account" });
+
+// App Check is optional: without a configured reCAPTCHA v3 site key the app
+// still works, and the Worker decides whether to enforce the header.
+const APP_CHECK_CONFIGURED =
+  typeof APP_CHECK_SITE_KEY === "string" &&
+  APP_CHECK_SITE_KEY.length > 0 &&
+  !APP_CHECK_SITE_KEY.includes("REPLACE");
+
+let appCheck = null;
+
+if (APP_CHECK_CONFIGURED) {
+  try {
+    if (APP_CHECK_DEBUG_TOKEN) {
+      self.FIREBASE_APPCHECK_DEBUG_TOKEN = APP_CHECK_DEBUG_TOKEN;
+    }
+    appCheck = initializeAppCheck(firebaseApp, {
+      provider: new ReCaptchaV3Provider(APP_CHECK_SITE_KEY),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (error) {
+    console.warn("Could not initialize Firebase App Check.", error);
+  }
+}
+
+(() => {
+  // The storefront only shows products loaded from Firestore. js/products.js
+  // is kept for the separate seed tooling and is never a display fallback.
+  let PRODUCTS = [];
+  let catalogState = "loading"; // loading | ready | empty | error
+  let cartSyncPending = false;
+
+  // ---------- product artwork (line icons, drawn locally — no image files) ----------
+
+  const svgIcon = (body) =>
+    `<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+
+  const ICONS = {
+    wick: svgIcon(`
+      <path d="M23 12c2.5 6 2.5 11 0 17s-2.5 11 0 17"/>
+      <path d="M32 10c2.5 6 2.5 12 0 18s-2.5 12 0 18"/>
+      <path d="M41 12c2.5 6 2.5 11 0 17s-2.5 11 0 17"/>
+      <rect x="20" y="47" width="6" height="8" rx="1.5"/>
+      <rect x="29" y="47" width="6" height="8" rx="1.5"/>
+      <rect x="38" y="47" width="6" height="8" rx="1.5"/>
+    `),
+    jar: svgIcon(`
+      <rect x="17" y="21" width="30" height="33" rx="4"/>
+      <path d="M17 30h30"/><path d="M22 21v-7h20v7"/><path d="M27 38h10"/>
+    `),
+    box: svgIcon(`
+      <path d="M32 10 54 20v24L32 54 10 44V20L32 10Z"/>
+      <path d="M10 20l22 10 22-10"/><path d="M32 30v24"/>
+    `),
+    mold: svgIcon(`
+      <path d="M10 28c0-6 4-10 10-10h24c6 0 10 4 10 10v9c0 7-5 12-12 12H22c-7 0-12-5-12-12v-9Z"/>
+      <circle cx="23" cy="33" r="4.5"/>
+      <rect x="32" y="28.5" width="9" height="9" rx="2"/>
+      <ellipse cx="47" cy="34" rx="4" ry="5"/>
+    `),
+    pigment: svgIcon(`
+      <rect x="23" y="27" width="18" height="24" rx="3"/>
+      <path d="M28 27v-8h8v8"/><path d="M32 19v-6"/><path d="M29 13h6"/>
+      <path d="M27 36h10"/>
+    `),
+    flakes: svgIcon(`
+      <path d="M32 10l3.2 10.8L46 24l-10.8 3.2L32 38l-3.2-10.8L18 24l10.8-3.2L32 10Z"/>
+      <path d="M47 38l1.6 5.4L54 45l-5.4 1.6L47 52l-1.6-5.4L40 45l5.4-1.6L47 38Z"/>
+      <path d="M17 38l1 3.4 3.4 1-3.4 1L17 47l-1-3.6-3.4-1 3.4-1 1-3.4Z"/>
+    `),
+    cups: svgIcon(`
+      <path d="M17 16h28l-3.5 36h-21L17 16Z"/><path d="M17 24h28"/>
+      <path d="M24 32h9"/><path d="M24 39h9"/><path d="M24 46h9"/>
+    `),
+    art: svgIcon(`
+      <circle cx="32" cy="32" r="21"/>
+      <path d="M17 38c5-11 15-15 24-9 6 4 6 12 0 15-5 3-11 1-13-4-2-4 1-8 5-8 3 0 5 2 5 5"/>
+    `),
+    thali: svgIcon(`
+      <ellipse cx="32" cy="35" rx="22" ry="13"/>
+      <ellipse cx="32" cy="35" rx="17.5" ry="9"/>
+      <circle cx="23.5" cy="34" r="3.2"/>
+      <circle cx="32.5" cy="31.5" r="2.8"/>
+      <circle cx="41" cy="34.5" r="3.2"/>
+    `),
+    hanging: svgIcon(`
+      <path d="M32 8v10"/>
+      <path d="M32 18l10 9-10 9-10-9 10-9Z"/>
+      <path d="M32 36v7"/><path d="M25 43h14"/>
+      <path d="M27 47v7"/><path d="M37 47v7"/>
+    `),
+    card: svgIcon(`
+      <rect x="14" y="20" width="36" height="24" rx="3"/>
+      <path d="M14 27h36"/><path d="M22 35h9"/>
+      <circle cx="41" cy="35" r="4"/>
+    `),
+    magazine: svgIcon(`
+      <path d="M13 18h16c2.8 0 5 2.2 5 5v24c0-2.8-2.2-5-5-5H13V18Z"/>
+      <path d="M51 18H35c-2.8 0-5 2.2-5 5v24c0-2.8 2.2-5 5-5h16V18Z"/>
+      <path d="M18 25h10"/><path d="M18 31h8"/>
+      <path d="M36 25h10"/><path d="M38 31h8"/>
+    `),
+    nameplate: svgIcon(`
+      <rect x="10" y="24" width="44" height="20" rx="3"/>
+      <path d="M17 31h30"/><path d="M23 38h18"/>
+      <path d="M18 24v-6"/><path d="M46 24v-6"/>
+    `),
+    frame: svgIcon(`
+      <rect x="13" y="12" width="38" height="40" rx="2"/>
+      <path d="M20 46V29c0-6.6 5.4-12 12-12s12 5.4 12 12v17"/>
+      <path d="M27 46V32c0-2.8 2.2-5 5-5s5 2.2 5 5v14"/>
+    `),
+    keychain: svgIcon(`
+      <circle cx="23" cy="20" r="6"/>
+      <path d="M27 24l6 6"/>
+      <rect x="32" y="30" width="19" height="16" rx="4"/>
+      <circle cx="41.5" cy="38" r="2"/>
+    `),
+    sipper: svgIcon(`
+      <path d="M21 19h22l-3 33H24L21 19Z"/>
+      <path d="M18.5 19h27"/>
+      <path d="M36 7l-4 12"/>
+      <path d="M27 28h11"/>
+    `),
+  };
+
+  // ---------- state ----------
+
+  const VIEWS = {
+    browse: { defaultSort: "featured" },
+    "all-products": { defaultSort: "alpha-asc" },
+  };
+
+  const MAGAZINE_CATEGORY = "Magazines";
+  const MAGAZINE_SLUG = "magazines";
+  const MAGAZINE_SUB_ORDER = ["mothers-day", "anniversary", "birthday", "valentines-love"];
+
+  const CART_KEY = "craftopia-cart-v1";
+  const CART_NOTE_KEY = "craftopia-cart-note";
+  const NEWSLETTER_KEY = "craftopia-newsletter";
+  const API_ROOT = API_BASE_URL.replace(/\/+$/, "");
+  const API_CONFIGURED = Boolean(API_ROOT) && !API_ROOT.includes("REPLACE");
+
+  const state = {
+    view: "browse",
+    sort: "featured",
+    availability: "all",
+    price: "all",
+    category: null,
+    subCategory: null,
+    quantity: 1,
+  };
+
+  const grid = document.getElementById("productGrid");
+  const count = document.getElementById("productCount");
+  const collectionTitle = document.getElementById("collectionTitle");
+  const collectionSection = document.getElementById("collectionSection");
+  const productPage = document.getElementById("productPage");
+  const productDetail = document.getElementById("productDetail");
+  const cartPage = document.getElementById("cartPage");
+  const cartContent = document.getElementById("cartContent");
+  const cartTitle = document.getElementById("cartTitle");
+  const checkoutPage = document.getElementById("checkoutPage");
+  const checkoutContent = document.getElementById("checkoutContent");
+  const checkoutTitle = document.getElementById("checkoutTitle");
+  const bagLink = document.getElementById("bagLink");
+  const cartCountEl = document.getElementById("cartCount");
+  const authPage = document.getElementById("authPage");
+  const authPanel = document.getElementById("authPanel");
+  const accountPage = document.getElementById("accountPage");
+  const accountContent = document.getElementById("accountContent");
+  const accountTabs = Array.from(document.querySelectorAll("[data-account-tab]"));
+  const profileLink = document.getElementById("profileLink");
+  const backLink = document.querySelector(".back-link");
+  const navLinks = Array.from(document.querySelectorAll("[data-view]"));
+  const subcategoryBar = document.getElementById("subcategoryBar");
+  const searchToggle = document.getElementById("searchToggle");
+  const searchOverlay = document.getElementById("searchOverlay");
+  const searchInput = document.getElementById("searchInput");
+  const searchResults = document.getElementById("searchResults");
+  const searchHint = document.getElementById("searchHint");
+  const searchClose = document.getElementById("searchClose");
+  const cartDrawer = document.getElementById("cartDrawer");
+  const cartDrawerBackdrop = document.getElementById("cartDrawerBackdrop");
+  const cartDrawerBody = document.getElementById("cartDrawerBody");
+  const cartDrawerFoot = document.getElementById("cartDrawerFoot");
+  const cartDrawerClose = document.getElementById("cartDrawerClose");
+  const cartDrawerCount = document.getElementById("cartDrawerCount");
+  const workerBanner = document.getElementById("workerBanner");
+  const workerRetry = document.getElementById("workerRetry");
+  const workerDismiss = document.getElementById("workerDismiss");
+  const policyModal = document.getElementById("policyModal");
+  const policyTitle = document.getElementById("policyTitle");
+  const policyBody = document.getElementById("policyBody");
+  const policyClose = document.getElementById("policyClose");
+  const toast = document.getElementById("toast");
+
+  let lastListingUrl = "#browse";
+  let toastTimer = null;
+  let toastHideTimer = null;
+  let cartDrawerTimer = null;
+  let workerAvailable = null;
+  let workerBannerDismissed = false;
+  let lastPolicyTrigger = null;
+  let featuredRanks = null;
+  let featuredSeed = null;
+  let currentProduct = null;
+  let cart = [];
+  let cartNote = "";
+  let currentUser = null;
+  let authReady = false;
+  let authBusy = false;
+  let authError = "";
+  let newsletterChecked = loadNewsletterPreference();
+  let accountTab = "orders";
+  let addressFormOpen = false;
+  let addresses = [];
+  let accountDataError = "";
+  let cartWriteTimer = null;
+  let checkoutDraft = null;
+  let checkoutBusy = false;
+  let checkoutError = "";
+  let checkoutSuccess = null;
+  let checkoutAmountPaise = 0;
+  let returnToCheckoutAfterAuth = false;
+  let accountOrders = [];
+  let ordersLoading = false;
+  let ordersError = "";
+  const dropdowns = Array.from(document.querySelectorAll("[data-dropdown]"));
+  const navDropdown = document.querySelector("[data-nav-dropdown]");
+  const allProductsLink = document.getElementById("allProductsLink");
+  const categoryButtons = Array.from(document.querySelectorAll("[data-category]"));
+
+  // ---------- helpers ----------
+
+  function formatPrice(price) {
+    const value = Number(price) || 0;
+    const whole = Number.isInteger(value);
+    return value.toLocaleString("en-IN", {
+      style: "currency",
+      currency: "INR",
+      minimumFractionDigits: whole ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+  }
+
+  function productDescriptionHTML(text) {
+    const source = String(text || "").trim();
+    if (!source) return "";
+
+    const [intro, ...rest] = source.split(/\s*How to customise:\s*/i);
+    const paragraphs = intro
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => `<p>${escapeHtml(line)}</p>`)
+      .join("");
+    const how = rest.join(" ").trim();
+
+    return `
+      <div class="detail-description">
+        ${paragraphs}
+        ${how ? `<div class="detail-customise"><h2 class="detail-customise-title">How to customise</h2><p>${escapeHtml(how)}</p></div>` : ""}
+      </div>
+    `;
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    }[character]));
+  }
+
+  function productCard(product) {
+    const [p1, p2, p3, p4] = product.palette;
+    const media = product.image
+      ? `<img class="product-photo" src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async">`
+      : `<div class="product-art">${ICONS[product.art] || ICONS.art}</div>`;
+    const kicker = product.subCategory
+      ? `<p class="product-kicker">${escapeHtml(product.subCategory)}</p>`
+      : "";
+
+    return `
+      <a class="product-card" href="?product=${encodeURIComponent(product.id)}">
+        <div class="product-media${product.image ? " product-media--photo" : ""}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};">
+          ${media}
+          ${product.soldOut ? '<span class="product-badge">Sold out</span>' : ""}
+        </div>
+        <div class="product-info">
+          ${kicker}
+          <h2 class="product-name">${escapeHtml(product.name)}</h2>
+          <p class="product-price">${formatPrice(product.price)}</p>
+        </div>
+      </a>
+    `;
+  }
+
+  function productDetailHTML(product) {
+    const [p1, p2, p3, p4] = product.palette;
+    const icon = ICONS[product.art] || ICONS.art;
+    const unavailable = product.soldOut;
+    const media = product.image
+      ? `<img class="product-detail-photo" src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" decoding="async">`
+      : `<div class="product-art product-art--large">${icon}</div>`;
+    const categoryLabel = product.subCategory
+      ? `${product.category} · ${product.subCategory}`
+      : "Craftopia";
+    const note = product.madeToOrder
+      ? "Made to order — personalisation details are shared after checkout."
+      : "Shipping calculated at checkout.";
+
+    return `
+      <div class="product-detail-media${product.image ? " product-detail-media--photo" : ""}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};">
+        ${media}
+        ${unavailable ? '<span class="product-badge">Sold out</span>' : ""}
+      </div>
+
+      <div class="product-detail-info">
+        <p class="detail-vendor">${escapeHtml(categoryLabel)}</p>
+        <h1 class="detail-title" id="productTitle" tabindex="-1">${escapeHtml(product.name)}</h1>
+        <p class="detail-price">${formatPrice(product.price)}</p>
+        <p class="detail-note${product.madeToOrder ? " detail-note--made" : ""}">${escapeHtml(note)}</p>
+
+        <div class="quantity">
+          <span class="quantity-label" id="quantityLabel">Quantity</span>
+          <div class="quantity-control" role="group" aria-labelledby="quantityLabel">
+            <button class="qty-button" type="button" data-qty="-1" aria-label="Decrease quantity" ${unavailable || state.quantity <= 1 ? "disabled" : ""}>−</button>
+            <span class="qty-value" id="qtyValue" aria-live="polite">${state.quantity}</span>
+            <button class="qty-button" type="button" data-qty="1" aria-label="Increase quantity" ${unavailable ? "disabled" : ""}>+</button>
+          </div>
+        </div>
+
+        <div class="detail-actions">
+          <button class="button button--outline" type="button" data-action="add-to-cart" ${unavailable ? "disabled" : ""}>Add to cart</button>
+          <button class="button button--solid" type="button" data-action="buy-now" ${unavailable ? "disabled" : ""}>Buy it now</button>
+        </div>
+
+        <p class="cart-status" id="cartStatus" role="status" hidden>Added to cart. <a href="#cart">View cart</a></p>
+
+        ${productDescriptionHTML(product.description)}
+
+        ${
+          product.madeToOrder
+            ? ""
+            : `<div class="pickup">
+          <svg class="pickup-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 8.5 6 12l7.5-8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+          <div class="pickup-copy">
+            <p class="pickup-title">Pickup available at <strong>Craftopia Studio</strong></p>
+            <p class="pickup-meta">Usually ready in 1 hour</p>
+            <button class="text-link" type="button" title="Store details coming soon">View store information</button>
+          </div>
+        </div>`
+        }
+
+        <button class="share-button" type="button" data-action="share" aria-label="Share this product">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 16V4"></path>
+            <path d="m7 9 5-5 5 5"></path>
+            <path d="M5 14v5h14v-5"></path>
+          </svg>
+          <span class="share-label" aria-live="polite">Share</span>
+        </button>
+      </div>
+    `;
+  }
+
+  // ---------- filtering / sorting ----------
+
+  const FEATURED_SEED_KEY = "craftopia-featured-seed";
+
+  function salesCountOf(product) {
+    const value = Number(product.salesCount);
+    return Number.isInteger(value) && value > 0 ? value : 0;
+  }
+
+  function getFeaturedSeed() {
+    if (featuredSeed !== null) return featuredSeed;
+    try {
+      const stored = Number(sessionStorage.getItem(FEATURED_SEED_KEY));
+      if (Number.isInteger(stored) && stored > 0) {
+        featuredSeed = stored;
+      } else {
+        featuredSeed = Math.floor(Math.random() * 2147483647) + 1;
+        sessionStorage.setItem(FEATURED_SEED_KEY, String(featuredSeed));
+      }
+    } catch {
+      featuredSeed = 20261130;
+    }
+    return featuredSeed;
+  }
+
+  function hashString(value) {
+    let hash = 2166136261;
+    for (let index = 0; index < value.length; index += 1) {
+      hash ^= value.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+  }
+
+  function seededRandom(seed) {
+    let rngState = seed >>> 0;
+    return () => {
+      rngState = (rngState + 0x6d2b79f5) >>> 0;
+      let value = rngState;
+      value = Math.imul(value ^ (value >>> 15), value | 1);
+      value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+      return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function shuffled(items, random) {
+    const copy = [...items];
+    for (let index = copy.length - 1; index > 0; index -= 1) {
+      const swap = Math.floor(random() * (index + 1));
+      [copy[index], copy[swap]] = [copy[swap], copy[index]];
+    }
+    return copy;
+  }
+
+  function groupKeyFor(product) {
+    return product.subSlug || product.category || "other";
+  }
+
+  function buildFeaturedRanks() {
+    const ranks = new Map();
+    const seed = getFeaturedSeed();
+    let rank = 0;
+
+    // Paid units always win: highest salesCount first.
+    const bestSellers = PRODUCTS.filter((product) => salesCountOf(product) > 0).sort((a, b) => {
+      const sales = salesCountOf(b) - salesCountOf(a);
+      if (sales !== 0) return sales;
+      return hashString(`${seed}:${a.id}`) - hashString(`${seed}:${b.id}`);
+    });
+
+    bestSellers.forEach((product) => {
+      ranks.set(product.id, rank);
+      rank += 1;
+    });
+
+    // Then round-robin one product per category/sub-category, so the rest of the
+    // grid is a deterministic per-session mix instead of folder-by-folder runs.
+    const grouped = new Map();
+    PRODUCTS.filter((product) => salesCountOf(product) === 0).forEach((product) => {
+      const key = groupKeyFor(product);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(product);
+    });
+
+    const random = seededRandom(seed);
+    const groupOrder = shuffled([...grouped.keys()], random);
+    const queues = groupOrder.map((key) => shuffled(grouped.get(key), random));
+    let cursor = 0;
+
+    while (queues.some((queue) => queue.length > 0)) {
+      const queue = queues[cursor % queues.length];
+      if (queue.length > 0) {
+        const product = queue.shift();
+        ranks.set(product.id, rank);
+        rank += 1;
+      }
+      cursor += 1;
+    }
+
+    return ranks;
+  }
+
+  function featuredRank(product) {
+    if (!featuredRanks) featuredRanks = buildFeaturedRanks();
+    return featuredRanks.get(product.id) ?? Number.MAX_SAFE_INTEGER;
+  }
+
+  function visibleProducts() {
+    const filtered = PRODUCTS.filter((product) => {
+      if (state.category && product.category !== state.category) return false;
+      if (state.subCategory && product.subSlug !== state.subCategory) return false;
+
+      if (state.availability === "in-stock" && product.soldOut) return false;
+      if (state.availability === "sold-out" && !product.soldOut) return false;
+
+      if (state.price === "under-100" && product.price >= 100) return false;
+      if (state.price === "100-500" && (product.price < 100 || product.price > 500)) return false;
+      if (state.price === "over-500" && product.price <= 500) return false;
+
+      return true;
+    });
+
+    return filtered.sort((a, b) => {
+      switch (state.sort) {
+        case "alpha-asc":
+          return a.name.localeCompare(b.name);
+        case "alpha-desc":
+          return b.name.localeCompare(a.name);
+        case "price-asc":
+          return a.price - b.price;
+        case "price-desc":
+          return b.price - a.price;
+        case "newest":
+          return b.addedAt.localeCompare(a.addedAt);
+        case "featured":
+          return featuredRank(a) - featuredRank(b);
+        default:
+          return b.addedAt.localeCompare(a.addedAt);
+      }
+    });
+  }
+
+  // ---------- rendering ----------
+
+  function magazineSubcategories() {
+    const seen = new Map();
+    PRODUCTS.forEach((product) => {
+      if (product.category !== MAGAZINE_CATEGORY) return;
+      if (!product.subSlug || seen.has(product.subSlug)) return;
+      seen.set(product.subSlug, {
+        slug: product.subSlug,
+        label: product.subCategory || product.subSlug,
+      });
+    });
+
+    return Array.from(seen.values()).sort((a, b) => {
+      const aIndex = MAGAZINE_SUB_ORDER.indexOf(a.slug);
+      const bIndex = MAGAZINE_SUB_ORDER.indexOf(b.slug);
+      if (aIndex !== -1 || bIndex !== -1) {
+        return (aIndex === -1 ? 99 : aIndex) - (bIndex === -1 ? 99 : bIndex);
+      }
+      return a.label.localeCompare(b.label);
+    });
+  }
+
+  function currentSubcategoryLabel() {
+    if (!state.subCategory) return "";
+    const sub = magazineSubcategories().find((entry) => entry.slug === state.subCategory);
+    return sub ? sub.label : "";
+  }
+
+  function renderSubcategoryBar() {
+    if (!subcategoryBar) return;
+
+    if (state.category !== MAGAZINE_CATEGORY) {
+      subcategoryBar.hidden = true;
+      subcategoryBar.innerHTML = "";
+      return;
+    }
+
+    const subcategories = magazineSubcategories();
+    if (!subcategories.length) {
+      subcategoryBar.hidden = true;
+      subcategoryBar.innerHTML = "";
+      return;
+    }
+
+    subcategoryBar.hidden = false;
+    subcategoryBar.innerHTML = `
+      <button class="subcategory-chip${state.subCategory ? "" : " is-selected"}" type="button" data-sub-slug="">All magazines</button>
+      ${subcategories
+        .map(
+          (sub) => `
+            <button class="subcategory-chip${state.subCategory === sub.slug ? " is-selected" : ""}" type="button" data-sub-slug="${escapeHtml(sub.slug)}">${escapeHtml(sub.label)}</button>
+          `
+        )
+        .join("")}
+    `;
+  }
+
+  function render() {
+    const products = visibleProducts();
+    const subLabel = currentSubcategoryLabel();
+
+    collectionTitle.textContent = subLabel || state.category || "Products";
+    count.textContent = `${products.length} product${products.length === 1 ? "" : "s"}`;
+    renderSubcategoryBar();
+
+    if (!products.length) {
+      if (catalogState === "loading") {
+        grid.innerHTML = '<p class="empty-state">Loading products…</p>';
+      } else if (catalogState === "error") {
+        grid.innerHTML = '<p class="empty-state">We couldn’t load the catalogue. Please refresh and try again.</p>';
+      } else if (catalogState === "empty") {
+        grid.innerHTML = '<p class="empty-state">The catalogue is empty right now. Please check back soon.</p>';
+      } else {
+        grid.innerHTML = '<p class="empty-state">Nothing here yet — try another filter.</p>';
+      }
+      return;
+    }
+
+    grid.innerHTML = products.map(productCard).join("");
+  }
+
+  function showCatalogueUnavailable(state) {
+    PRODUCTS = [];
+    catalogState = state;
+    featuredRanks = null;
+    cart = [];
+    cartSyncPending = false;
+    updateCartBadge();
+    render();
+    if (!cartPage.hidden) renderCart();
+    if (!checkoutPage.hidden) renderCheckout();
+    if (!accountPage.hidden) renderAccountContent();
+  }
+
+  async function loadCatalogFromFirestore() {
+    try {
+      const snapshot = await getDocs(collection(db, "products"));
+      if (snapshot.empty) {
+        showCatalogueUnavailable("empty");
+        return;
+      }
+
+      const remote = snapshot.docs
+        .map((entry) => {
+          const data = entry.data();
+          const pricePaise = Number(data.pricePaise);
+          if (!Number.isInteger(pricePaise) || pricePaise <= 0) return null;
+          if (data.active === false) return null;
+
+          const madeToOrder = data.madeToOrder === true;
+          const stock = Number.isInteger(data.stock) && data.stock >= 0 ? data.stock : 0;
+
+          return {
+            id: entry.id,
+            name: String(data.name || "Product"),
+            price: pricePaise / 100,
+            category: String(data.category || ""),
+            subCategory: String(data.subCategory || ""),
+            subSlug: String(data.subSlug || ""),
+            addedAt: String(data.addedAt || ""),
+            soldOut: !madeToOrder && (Boolean(data.soldOut) || stock === 0),
+            stock: madeToOrder ? null : stock,
+            madeToOrder,
+            salesCount: Number.isInteger(data.salesCount) && data.salesCount > 0 ? data.salesCount : 0,
+            description: String(data.description || ""),
+            image: String(data.image || ""),
+            art: String(data.art || "art"),
+            palette:
+              Array.isArray(data.palette) && data.palette.length === 4
+                ? data.palette.map(String)
+                : ["#f1e9dd", "#dcc8ad", "#b89b74", "#faf6ef"],
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.addedAt.localeCompare(a.addedAt));
+
+      if (!remote.length) {
+        showCatalogueUnavailable("empty");
+        return;
+      }
+
+      PRODUCTS = remote;
+      featuredRanks = null;
+      catalogState = "ready";
+      cart = normalizeCartItems(cart);
+      updateCartBadge();
+      render();
+      if (!cartPage.hidden) renderCart();
+      if (!checkoutPage.hidden) renderCheckout();
+      if (!accountPage.hidden) renderAccountContent();
+
+      // Deep links: a ?product= URL or a legacy #product/<id> can now resolve.
+      if (hasQueryRoute() || location.hash.startsWith("#product/")) {
+        handleRoute();
+      }
+
+      if (currentUser && cartSyncPending) {
+        cartSyncPending = false;
+        syncCartForUser(currentUser);
+      }
+    } catch (error) {
+      console.warn("Could not load the product catalogue from Firestore.", error);
+      showCatalogueUnavailable("error");
+    }
+  }
+
+  function showCollection() {
+    closeSearch({ restoreFocus: false });
+    closeCartDrawer({ restoreFocus: false });
+    const wasOnDetailPage = !productPage.hidden || !cartPage.hidden || !checkoutPage.hidden;
+    productPage.hidden = true;
+    cartPage.hidden = true;
+    checkoutPage.hidden = true;
+    authPage.hidden = true;
+    accountPage.hidden = true;
+    document.body.classList.remove("auth-mode");
+    productDetail.innerHTML = "";
+    collectionSection.hidden = false;
+    currentProduct = null;
+    document.title = "Craftopia — Resin Art & Supplies";
+
+    if (wasOnDetailPage) collectionTitle.focus({ preventScroll: true });
+  }
+
+  function showProduct(product) {
+    closeNavMenu();
+    closeDropdowns();
+    closeSearch({ restoreFocus: false });
+    closeCartDrawer({ restoreFocus: false });
+    setActiveNav(null);
+    state.quantity = 1;
+    currentProduct = product;
+    collectionSection.hidden = true;
+    cartPage.hidden = true;
+    checkoutPage.hidden = true;
+    authPage.hidden = true;
+    accountPage.hidden = true;
+    document.body.classList.remove("auth-mode");
+    productPage.hidden = false;
+    productDetail.innerHTML = productDetailHTML(product);
+
+    if (backLink) {
+      const fallback =
+        product.category === MAGAZINE_CATEGORY
+          ? `?category=${MAGAZINE_SLUG}${product.subSlug ? `&sub=${encodeURIComponent(product.subSlug)}` : ""}`
+          : "#browse";
+      backLink.href = lastListingUrl !== "#browse" ? lastListingUrl : fallback;
+    }
+
+    document.title = `${product.name} — Craftopia`;
+    window.scrollTo({ top: 0, behavior: "auto" });
+
+    const title = document.getElementById("productTitle");
+    if (title) title.focus({ preventScroll: true });
+  }
+
+  function productFromHash() {
+    const match = location.hash.match(/^#product\/(.+)$/);
+    if (!match) return null;
+
+    let id;
+    try {
+      id = decodeURIComponent(match[1]);
+    } catch {
+      return null;
+    }
+
+    return PRODUCTS.find((product) => product.id === id) || null;
+  }
+
+  function queryRoute() {
+    const params = new URLSearchParams(location.search);
+    return {
+      product: params.get("product"),
+      category: params.get("category"),
+      sub: params.get("sub"),
+    };
+  }
+
+  function hasQueryRoute() {
+    const route = queryRoute();
+    return Boolean(route.product || route.category);
+  }
+
+  function listingUrl() {
+    if (location.search) return location.search;
+    return location.hash || "#browse";
+  }
+
+  function categorySlug(label) {
+    return String(label || "")
+      .toLowerCase()
+      .replace(/&/g, "and")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
+  const ALL_CATEGORIES = [...new Set(categoryButtons.map((button) => button.dataset.category))];
+
+  function categoryFromSlug(slug) {
+    if (!slug) return null;
+    const normalized = String(slug).toLowerCase();
+    if (normalized === MAGAZINE_SLUG) return MAGAZINE_CATEGORY;
+    return ALL_CATEGORIES.find((label) => categorySlug(label) === normalized) || null;
+  }
+
+  function syncCategoryButtons() {
+    categoryButtons.forEach((button) => {
+      const category = button.dataset.category;
+      const sub = button.dataset.subSlug || null;
+      const selected =
+        Boolean(state.category) &&
+        category === state.category &&
+        (sub ? state.subCategory === sub : !state.subCategory);
+      button.classList.toggle("is-selected", selected);
+    });
+  }
+
+  function openCategoryView(category, subSlug = null) {
+    let resolvedSub = null;
+    if (category === MAGAZINE_CATEGORY && subSlug) {
+      resolvedSub =
+        catalogState === "loading" || magazineSubcategories().some((sub) => sub.slug === subSlug)
+          ? subSlug
+          : null;
+    }
+
+    state.category = category;
+    state.subCategory = resolvedSub;
+    state.view = "all-products";
+    showCollection();
+    setActiveNav("all-products");
+    syncCategoryButtons();
+    lastListingUrl = listingUrl();
+    render();
+  }
+
+  function applyQueryRoute() {
+    const route = queryRoute();
+    if (!route.product && !route.category) return false;
+
+    if (route.product) {
+      const product = PRODUCTS.find((entry) => entry.id === route.product);
+      if (product) {
+        showProduct(product);
+        return true;
+      }
+
+      // Keep a shared ?product= link intact while the catalogue is loading.
+      if (catalogState === "loading") {
+        showCollection();
+        collectionTitle.textContent = "Products";
+        grid.innerHTML = '<p class="empty-state">Loading products…</p>';
+        return true;
+      }
+
+      history.replaceState(null, "", `${location.pathname}#browse`);
+      lastListingUrl = "#browse";
+      return false;
+    }
+
+    const category = categoryFromSlug(route.category);
+    if (!category) {
+      history.replaceState(null, "", `${location.pathname}#browse`);
+      lastListingUrl = "#browse";
+      return false;
+    }
+
+    openCategoryView(category, route.sub || null);
+    return true;
+  }
+
+  function handleRoute() {
+    // Hash views win and drop any product/category query, so moving between
+    // the storefront and cart/account always leaves a clean address bar.
+    if (location.hash === "#checkout" || location.hash === "#account" || location.hash === "#cart") {
+      if (location.search) {
+        history.replaceState(null, "", `${location.pathname}${location.hash}`);
+      }
+      if (location.hash === "#checkout") showCheckout();
+      else if (location.hash === "#account") showAccount();
+      else showCart();
+      return;
+    }
+
+    if (applyQueryRoute()) return;
+
+    const product = productFromHash();
+    if (product) {
+      showProduct(product);
+      return;
+    }
+
+    if (location.hash.startsWith("#product/")) {
+      if (catalogState === "loading") return; // keep the deep link until data loads
+      history.replaceState(null, "", `${location.pathname}#browse`);
+    }
+
+    applyView(viewFromHash());
+  }
+
+  function updateQuantity() {
+    const value = document.getElementById("qtyValue");
+    if (!value) return;
+
+    value.textContent = state.quantity;
+
+    const minus = productDetail.querySelector('[data-qty="-1"]');
+    const plus = productDetail.querySelector('[data-qty="1"]');
+    if (minus) minus.disabled = state.quantity <= 1;
+    if (plus) plus.disabled = state.quantity >= 99;
+  }
+
+  function productShareUrl(product) {
+    const url = new URL(location.href);
+    url.search = `?product=${encodeURIComponent(product.id)}`;
+    url.hash = "";
+    return url.toString();
+  }
+
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "-1000px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    }
+    area.remove();
+    return copied;
+  }
+
+  function showToast(message) {
+    if (!toast) return;
+
+    toast.textContent = message;
+    toast.hidden = false;
+    toast.classList.remove("is-visible");
+    requestAnimationFrame(() => toast.classList.add("is-visible"));
+
+    clearTimeout(toastTimer);
+    clearTimeout(toastHideTimer);
+    toastTimer = setTimeout(() => {
+      toast.classList.remove("is-visible");
+      toastHideTimer = setTimeout(() => {
+        toast.hidden = true;
+      }, 220);
+    }, 2200);
+  }
+
+  async function shareProduct() {
+    if (!currentProduct) return;
+    const url = productShareUrl(currentProduct);
+
+    try {
+      const copied = await copyToClipboard(url);
+      showToast(copied ? "Link copied!" : "Couldn't copy the link");
+    } catch {
+      showToast("Couldn't copy the link");
+    }
+  }
+
+  // ---------- search ----------
+
+  function searchMatches(product, query) {
+    return [product.name, product.category, product.subCategory, product.description]
+      .join(" ")
+      .toLowerCase()
+      .includes(query);
+  }
+
+  function searchScore(product, query) {
+    const name = product.name.toLowerCase();
+    if (name.startsWith(query)) return 0;
+    if (name.includes(query)) return 1;
+    if (product.category.toLowerCase().includes(query)) return 2;
+    if (product.subCategory.toLowerCase().includes(query)) return 3;
+    return 4;
+  }
+
+  function renderSearchResults(rawQuery = "") {
+    if (!searchResults || !searchHint) return;
+    const query = rawQuery.trim().toLowerCase();
+
+    if (!query) {
+      searchResults.innerHTML = "";
+      searchHint.hidden = false;
+      searchHint.textContent =
+        PRODUCTS.length > 0
+          ? "Try “anniversary”, “birthday”, “keychain”, or “magazine”."
+          : "The catalogue is still loading…";
+      return;
+    }
+
+    const matches = PRODUCTS.filter((product) => searchMatches(product, query)).sort((a, b) => {
+      const score = searchScore(a, query) - searchScore(b, query);
+      if (score !== 0) return score;
+      const sales = salesCountOf(b) - salesCountOf(a);
+      if (sales !== 0) return sales;
+      return a.name.localeCompare(b.name);
+    });
+
+    if (!matches.length) {
+      searchResults.innerHTML = "";
+      searchHint.hidden = false;
+      searchHint.textContent = `No products match “${query}”. Try a different word.`;
+      return;
+    }
+
+    const visible = matches.slice(0, 10);
+    searchResults.innerHTML = visible
+      .map((product) => {
+        const [p1, p2, p3, p4] = product.palette;
+        const icon = ICONS[product.art] || ICONS.art;
+        const thumb = product.image
+          ? `<img class="search-result-photo" src="${escapeHtml(product.image)}" alt="" loading="lazy">`
+          : `<span class="product-art product-art--thumb">${icon}</span>`;
+        const meta = product.subCategory
+          ? `${escapeHtml(product.category)} · ${escapeHtml(product.subCategory)}`
+          : escapeHtml(product.category || "Craftopia");
+        return `
+          <a class="search-result" href="?product=${encodeURIComponent(product.id)}" data-search-result>
+            <span class="search-result-thumb${product.image ? " search-result-thumb--photo" : ""}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};">
+              ${thumb}
+            </span>
+            <span class="search-result-info">
+              <span class="search-result-name">${escapeHtml(product.name)}</span>
+              <span class="search-result-meta">${meta}</span>
+            </span>
+            <span class="search-result-price">${formatPrice(product.price)}</span>
+          </a>
+        `;
+      })
+      .join("");
+
+    searchHint.hidden = false;
+    searchHint.textContent =
+      matches.length > visible.length
+        ? `Showing ${visible.length} of ${matches.length} matches — keep typing to narrow it down.`
+        : `${matches.length} match${matches.length === 1 ? "" : "es"}.`;
+  }
+
+  function openSearch() {
+    if (!searchOverlay || !searchInput) return;
+    closeCartDrawer({ restoreFocus: false });
+    searchOverlay.hidden = false;
+    document.body.classList.add("search-open");
+    if (searchToggle) searchToggle.setAttribute("aria-expanded", "true");
+    renderSearchResults(searchInput.value);
+    searchInput.focus();
+    searchInput.select();
+  }
+
+  function closeSearch({ restoreFocus = true } = {}) {
+    if (!searchOverlay || searchOverlay.hidden) return;
+    searchOverlay.hidden = true;
+    document.body.classList.remove("search-open");
+    if (searchToggle) {
+      searchToggle.setAttribute("aria-expanded", "false");
+      if (restoreFocus) searchToggle.focus();
+    }
+  }
+
+  // ---------- policies ----------
+
+  const WHATSAPP_LINK = '<a href="https://wa.me/918474074978" target="_blank" rel="noopener">8474074978</a>';
+
+  const POLICIES = {
+    refund: {
+      title: "Refund policy",
+      body: `
+        <p>Every Craftopia piece is made by hand, and our magazines are personalised to order. That changes how returns work.</p>
+        <h3>Custom magazines</h3>
+        <p>Magazines are produced from the photos and words you send us. Once production has started, a personalised magazine cannot be cancelled or refunded. If it arrives damaged or the print is wrong, message us within 48 hours of delivery with photos and we will reprint it or refund it.</p>
+        <h3>Ready-made pieces</h3>
+        <p>Unused ready-made items can be returned within 7 days of delivery in their original packaging. Return shipping is paid by the customer unless the item arrived damaged or incorrect.</p>
+        <h3>Starting a return</h3>
+        <p>Message ${WHATSAPP_LINK} with your order number and photos. Approved refunds go back to the original payment method through Razorpay, usually within 5–7 business days.</p>
+      `,
+    },
+    shipping: {
+      title: "Shipping",
+      body: `
+        <p>We ship across India from Craftopia Studio.</p>
+        <h3>Ready-made pieces</h3>
+        <p>Dispatched in 2–4 business days. Delivery is usually 3–7 business days after dispatch, depending on your pin code.</p>
+        <h3>Custom magazines</h3>
+        <p>Made to order. After checkout, share your photos and details on WhatsApp. We confirm the layout with you, then print and dispatch within 5–7 business days of your approval.</p>
+        <h3>Tracking and charges</h3>
+        <p>Tracking is shared on WhatsApp and email once the parcel leaves the studio. Shipping is calculated at checkout; for remote pin codes we confirm any courier surcharge on WhatsApp before dispatch.</p>
+      `,
+    },
+    privacy: {
+      title: "Privacy policy",
+      body: `
+        <p>Craftopia collects only what we need to make and deliver your order.</p>
+        <h3>What we collect</h3>
+        <ul>
+          <li>Your Google account name and email when you sign in</li>
+          <li>Delivery addresses you save</li>
+          <li>Cart contents and order details</li>
+          <li>The photos and messages you send us for a custom magazine</li>
+        </ul>
+        <h3>How we use it</h3>
+        <p>To prepare your order, arrange delivery, answer support messages, and keep the records required by law. We do not sell your data.</p>
+        <h3>Where it lives</h3>
+        <p>Account, cart, and order data are stored in Google Firebase/Firestore. Payments are processed by Razorpay; card details never reach Craftopia. Photos shared on WhatsApp are used only for your magazine and can be deleted after the order is complete on request.</p>
+        <h3>Your choices</h3>
+        <p>Message ${WHATSAPP_LINK} to correct or delete your account data. Some order records may be kept for tax and accounting.</p>
+      `,
+    },
+    terms: {
+      title: "Terms of service",
+      body: `
+        <p>By ordering from Craftopia you agree to these terms.</p>
+        <h3>Orders and pricing</h3>
+        <p>Prices are in INR. We may cancel and refund an order if a product becomes unavailable or a price was listed in error.</p>
+        <h3>Custom magazines</h3>
+        <p>You confirm that you have permission to use the photos and text you send. We may decline content that is unlawful or infringing. Layouts are confirmed on WhatsApp before printing; small colour variations are normal for print.</p>
+        <h3>Payments</h3>
+        <p>Payments are handled by Razorpay. The Valentine’s Love Magazine is prepaid only. Craftopia never stores card details.</p>
+        <h3>Liability</h3>
+        <p>Our liability is limited to the value of the order. We are not responsible for courier delays outside our control.</p>
+        <p>These terms are governed by the laws of India.</p>
+      `,
+    },
+    legal: {
+      title: "Legal notice",
+      body: `
+        <p>Craftopia is a small-batch resin art and keepsake magazine studio based in India.</p>
+        <p><strong>Business:</strong> Craftopia<br>
+        <strong>Studio:</strong> Craftopia Studio, India<br>
+        <strong>Contact:</strong> WhatsApp ${WHATSAPP_LINK}</p>
+        <p>All product names, designs, and magazine layouts are the property of Craftopia. Photos supplied by customers remain theirs; we use them only to produce the ordered keepsake.</p>
+        <p>For legal correspondence, message us on WhatsApp and we will share the registered address.</p>
+      `,
+    },
+    contact: {
+      title: "Contact information",
+      body: `
+        <p>We are a small studio and reply fastest on WhatsApp.</p>
+        <p><strong>WhatsApp:</strong> ${WHATSAPP_LINK}<br>
+        <strong>Instagram:</strong> <a href="https://instagram.com/craftopia_by_khushi" target="_blank" rel="noopener">@craftopia_by_khushi</a><br>
+        <strong>Pickup:</strong> Craftopia Studio — ready-made pieces are usually ready in 1 hour; custom magazines are made to order.</p>
+        <p>For an existing order, include your order number in the message.</p>
+      `,
+    },
+  };
+
+  function openPolicy(key) {
+    const policy = POLICIES[key];
+    if (!policy || !policyModal) return;
+    if (policyTitle) policyTitle.textContent = policy.title;
+    if (policyBody) policyBody.innerHTML = policy.body;
+    policyModal.hidden = false;
+    document.body.classList.add("policy-open");
+    if (policyClose) policyClose.focus();
+  }
+
+  function closePolicy() {
+    if (!policyModal || policyModal.hidden) return;
+    policyModal.hidden = true;
+    document.body.classList.remove("policy-open");
+    if (lastPolicyTrigger) {
+      lastPolicyTrigger.focus();
+      lastPolicyTrigger = null;
+    }
+  }
+
+  // ---------- cart ----------
+
+  function normalizeCartItems(rawItems) {
+    if (!Array.isArray(rawItems)) return [];
+
+    const merged = new Map();
+    rawItems.forEach((entry) => {
+      if (!entry || typeof entry.id !== "string") return;
+      // Keep saved IDs while the catalogue is loading so a real cart survives
+      // the initial read. Once resolved, products outside the catalogue drop.
+      if (catalogState !== "loading" && !PRODUCTS.some((product) => product.id === entry.id)) {
+        return;
+      }
+
+      const quantity = Math.min(99, Math.max(1, Math.floor(Number(entry.quantity) || 1)));
+      merged.set(entry.id, Math.min(99, (merged.get(entry.id) || 0) + quantity));
+    });
+
+    return Array.from(merged, ([id, quantity]) => ({ id, quantity }));
+  }
+
+  function mergeCartItems(first, second) {
+    const merged = new Map();
+
+    [...first, ...second].forEach((entry) => {
+      if (!entry) return;
+      merged.set(entry.id, Math.min(99, (merged.get(entry.id) || 0) + entry.quantity));
+    });
+
+    return Array.from(merged, ([id, quantity]) => ({ id, quantity }));
+  }
+
+  function loadCart() {
+    try {
+      const raw = localStorage.getItem(CART_KEY);
+      if (!raw) return [];
+      return normalizeCartItems(JSON.parse(raw));
+    } catch {
+      return [];
+    }
+  }
+
+  function saveCart() {
+    if (currentUser) {
+      writeUserCart();
+      return;
+    }
+
+    try {
+      localStorage.setItem(CART_KEY, JSON.stringify(cart));
+    } catch {
+      // Storage can be unavailable; the in-memory cart still works.
+    }
+  }
+
+  function loadCartNote() {
+    try {
+      return (localStorage.getItem(CART_NOTE_KEY) || "").slice(0, 500);
+    } catch {
+      return "";
+    }
+  }
+
+  function saveCartNote() {
+    if (currentUser) {
+      const uid = currentUser.uid;
+      clearTimeout(cartWriteTimer);
+      cartWriteTimer = setTimeout(() => {
+        if (currentUser && currentUser.uid === uid) writeUserCart();
+      }, 500);
+      return;
+    }
+
+    try {
+      localStorage.setItem(CART_NOTE_KEY, cartNote);
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
+  function cartDocRef(uid) {
+    return doc(db, "users", uid, "cart", "current");
+  }
+
+  function writeUserCart() {
+    if (!currentUser) return;
+
+    setDoc(
+      cartDocRef(currentUser.uid),
+      {
+        items: cart,
+        note: cartNote.slice(0, 500),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    ).catch((error) => {
+      console.error("Couldn't save cart to Firestore:", error);
+    });
+  }
+
+  async function syncCartForUser(user) {
+    if (catalogState === "empty" || catalogState === "error") return;
+
+    let guestNote = "";
+
+    try {
+      guestNote = localStorage.getItem(CART_NOTE_KEY) || "";
+    } catch {
+      guestNote = "";
+    }
+
+    const guestCart = loadCart();
+    let remoteCart = [];
+    let remoteNote = "";
+
+    try {
+      const snapshot = await getDoc(cartDocRef(user.uid));
+      if (snapshot.exists()) {
+        const data = snapshot.data();
+        remoteCart = normalizeCartItems(data.items);
+        remoteNote = typeof data.note === "string" ? data.note.slice(0, 500) : "";
+      }
+    } catch (error) {
+      console.error("Couldn't load cart from Firestore:", error);
+    }
+
+    if (!currentUser || currentUser.uid !== user.uid) return;
+    if (catalogState === "empty" || catalogState === "error") return;
+
+    cart = normalizeCartItems(mergeCartItems(remoteCart, guestCart));
+    cartNote = guestNote || remoteNote;
+    updateCartBadge();
+    if (!cartPage.hidden) renderCart();
+    if (!checkoutPage.hidden) renderCheckout();
+
+    if (guestCart.length || guestNote) {
+      try {
+        await setDoc(
+          cartDocRef(user.uid),
+          {
+            items: cart,
+            note: cartNote.slice(0, 500),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        localStorage.removeItem(CART_KEY);
+        localStorage.removeItem(CART_NOTE_KEY);
+      } catch (error) {
+        console.error("Couldn't merge the guest cart into Firestore:", error);
+      }
+    }
+  }
+
+  function cartQuantity() {
+    return cart.reduce((sum, entry) => sum + entry.quantity, 0);
+  }
+
+  function cartTotal() {
+    return cart.reduce((sum, entry) => {
+      const product = PRODUCTS.find((item) => item.id === entry.id);
+      return product ? sum + product.price * entry.quantity : sum;
+    }, 0);
+  }
+
+  function updateCartBadge() {
+    if (!cartCountEl || !bagLink) return;
+
+    const quantity = cartQuantity();
+    cartCountEl.textContent = quantity > 99 ? "99+" : String(quantity);
+    cartCountEl.hidden = quantity === 0;
+    bagLink.setAttribute(
+      "aria-label",
+      quantity === 0 ? "Cart" : `Cart, ${quantity} item${quantity === 1 ? "" : "s"}`
+    );
+
+    renderCartDrawer();
+  }
+
+  function addToCart(productId, quantity) {
+    const existing = cart.find((entry) => entry.id === productId);
+
+    if (existing) {
+      existing.quantity = Math.min(99, existing.quantity + quantity);
+    } else {
+      cart.push({ id: productId, quantity: Math.min(99, Math.max(1, quantity)) });
+    }
+
+    saveCart();
+    updateCartBadge();
+  }
+
+  function updateCartQuantity(productId, delta) {
+    const entry = cart.find((item) => item.id === productId);
+    if (!entry) return;
+
+    entry.quantity = Math.min(99, Math.max(1, entry.quantity + delta));
+    saveCart();
+    updateCartBadge();
+    renderCart();
+  }
+
+  function removeFromCart(productId) {
+    cart = cart.filter((entry) => entry.id !== productId);
+    saveCart();
+    updateCartBadge();
+    renderCart();
+  }
+
+  function cartItemHTML(entry) {
+    const product = PRODUCTS.find((item) => item.id === entry.id);
+    if (!product) return "";
+
+    const [p1, p2, p3, p4] = product.palette;
+    const icon = ICONS[product.art] || ICONS.art;
+    const name = escapeHtml(product.name);
+    const productHref = `?product=${encodeURIComponent(product.id)}`;
+    const thumb = product.image
+      ? `<img class="cart-thumb-photo" src="${escapeHtml(product.image)}" alt="">`
+      : `<span class="product-art product-art--thumb">${icon}</span>`;
+
+    return `
+      <div class="cart-item">
+        <a class="cart-thumb${product.image ? " cart-thumb--photo" : ""}" href="${productHref}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};" aria-label="View ${name}">
+          ${thumb}
+        </a>
+        <div class="cart-product-info">
+          <a class="cart-product-name" href="${productHref}">${name}</a>
+          <p class="cart-product-price">${formatPrice(product.price)}</p>
+        </div>
+        <div class="cart-qty">
+          <div class="quantity-control quantity-control--cart" role="group" aria-label="Quantity for ${name}">
+            <button class="qty-button" type="button" data-cart-qty="-1" data-id="${product.id}" aria-label="Decrease quantity for ${name}" ${entry.quantity <= 1 ? "disabled" : ""}>−</button>
+            <span class="qty-value" aria-live="polite">${entry.quantity}</span>
+            <button class="qty-button" type="button" data-cart-qty="1" data-id="${product.id}" aria-label="Increase quantity for ${name}" ${entry.quantity >= 99 ? "disabled" : ""}>+</button>
+          </div>
+        </div>
+        <button class="cart-remove" type="button" data-remove="${product.id}" aria-label="Remove ${name} from cart">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7h16"></path>
+            <path d="M9 7V4h6v3"></path>
+            <path d="M6 7l1 13h10l1-13"></path>
+            <path d="M10 11v5"></path>
+            <path d="M14 11v5"></path>
+          </svg>
+        </button>
+        <p class="cart-line-total">${formatPrice(product.price * entry.quantity)}</p>
+      </div>
+    `;
+  }
+
+  function renderCart() {
+    if (!cart.length) {
+      cartContent.innerHTML = `
+        <div class="cart-empty">
+          <p class="cart-empty-title">Your cart is empty.</p>
+          <p class="cart-empty-copy">Pieces you add will show up here.</p>
+          <a class="button button--outline cart-empty-button" href="#browse">Continue shopping</a>
+        </div>
+      `;
+      return;
+    }
+
+    cartContent.innerHTML = `
+      <div class="cart-table">
+        <div class="cart-table-head">
+          <span class="cart-head-product">Product</span>
+          <span>Quantity</span>
+          <span></span>
+          <span class="cart-head-total">Total</span>
+        </div>
+        <div class="cart-items">
+          ${cart.map(cartItemHTML).join("")}
+        </div>
+        <div class="cart-footer">
+          <div class="cart-instructions">
+            <label class="cart-instructions-label" for="orderInstructions">Order special instructions</label>
+            <textarea id="orderInstructions" rows="4" maxlength="500">${escapeHtml(cartNote)}</textarea>
+          </div>
+          <div class="cart-summary">
+            <div class="cart-total-row">
+              <span>Estimated total</span>
+              <span>${formatPrice(cartTotal())}</span>
+            </div>
+            <p class="cart-tax-note">Taxes, discounts and <span class="underline">shipping</span> calculated at checkout.</p>
+            <button class="button button--solid cart-checkout" type="button" data-action="checkout">Check out</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function cartDrawerItemHTML(entry) {
+    const product = PRODUCTS.find((item) => item.id === entry.id);
+    if (!product) return "";
+
+    const [p1, p2, p3, p4] = product.palette;
+    const icon = ICONS[product.art] || ICONS.art;
+    const name = escapeHtml(product.name);
+    const href = `?product=${encodeURIComponent(product.id)}`;
+    const thumb = product.image
+      ? `<img class="cart-drawer-photo" src="${escapeHtml(product.image)}" alt="" loading="lazy">`
+      : `<span class="product-art product-art--thumb">${icon}</span>`;
+
+    return `
+      <div class="cart-drawer-item">
+        <a class="cart-drawer-thumb${product.image ? " cart-drawer-thumb--photo" : ""}" href="${href}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};" aria-label="View ${name}">
+          ${thumb}
+        </a>
+        <div class="cart-drawer-item-main">
+          <a class="cart-drawer-item-name" href="${href}">${name}</a>
+          <p class="cart-drawer-item-price">${formatPrice(product.price)}</p>
+          <div class="cart-drawer-item-actions">
+            <div class="quantity-control quantity-control--drawer" role="group" aria-label="Quantity for ${name}">
+              <button class="qty-button" type="button" data-cart-qty="-1" data-id="${product.id}" aria-label="Decrease quantity for ${name}" ${entry.quantity <= 1 ? "disabled" : ""}>−</button>
+              <span class="qty-value" aria-live="polite">${entry.quantity}</span>
+              <button class="qty-button" type="button" data-cart-qty="1" data-id="${product.id}" aria-label="Increase quantity for ${name}" ${entry.quantity >= 99 ? "disabled" : ""}>+</button>
+            </div>
+            <button class="cart-drawer-remove" type="button" data-remove="${product.id}" aria-label="Remove ${name} from bag">Remove</button>
+          </div>
+        </div>
+        <p class="cart-drawer-item-total">${formatPrice(product.price * entry.quantity)}</p>
+      </div>
+    `;
+  }
+
+  function renderCartDrawer() {
+    if (!cartDrawerBody || !cartDrawerFoot) return;
+
+    const quantity = cartQuantity();
+    if (cartDrawerCount) cartDrawerCount.textContent = quantity ? `(${quantity})` : "";
+
+    if (!cart.length) {
+      cartDrawerBody.innerHTML = `
+        <div class="cart-drawer-empty">
+          <p class="cart-drawer-empty-title">Your bag is empty.</p>
+          <p class="cart-drawer-empty-copy">Pieces and keepsakes you add will show up here.</p>
+          <a class="button button--outline" href="#browse" data-close-drawer>Continue shopping</a>
+        </div>
+      `;
+      cartDrawerFoot.innerHTML = "";
+      return;
+    }
+
+    cartDrawerBody.innerHTML = `<div class="cart-drawer-items">${cart.map(cartDrawerItemHTML).join("")}</div>`;
+    cartDrawerFoot.innerHTML = `
+      <div class="cart-drawer-subtotal"><span>Subtotal</span><span>${formatPrice(cartTotal())}</span></div>
+      <p class="cart-drawer-note">Shipping and taxes calculated at checkout.</p>
+      <button class="button button--solid cart-drawer-checkout" type="button" data-drawer-action="checkout">Proceed to Checkout</button>
+      <a class="cart-drawer-view" href="#cart">View full cart</a>
+    `;
+  }
+
+  function openCartDrawer() {
+    if (!cartDrawer || !cartDrawerBackdrop) return;
+
+    closeSearch({ restoreFocus: false });
+    closeNavMenu();
+    closeDropdowns();
+    clearTimeout(cartDrawerTimer);
+    renderCartDrawer();
+    cartDrawer.hidden = false;
+    cartDrawerBackdrop.hidden = false;
+    document.body.classList.add("cart-drawer-open");
+    cartDrawer.setAttribute("aria-hidden", "false");
+    requestAnimationFrame(() => {
+      cartDrawer.classList.add("is-open");
+      cartDrawerBackdrop.classList.add("is-open");
+    });
+    if (cartDrawerClose) cartDrawerClose.focus();
+  }
+
+  function closeCartDrawer({ restoreFocus = true } = {}) {
+    if (!cartDrawer || cartDrawer.hidden) return;
+
+    cartDrawer.classList.remove("is-open");
+    cartDrawerBackdrop.classList.remove("is-open");
+    cartDrawer.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("cart-drawer-open");
+    clearTimeout(cartDrawerTimer);
+    cartDrawerTimer = setTimeout(() => {
+      cartDrawer.hidden = true;
+      cartDrawerBackdrop.hidden = true;
+    }, 240);
+    if (restoreFocus && bagLink) bagLink.focus();
+  }
+
+  function proceedToCheckout() {
+    closeCartDrawer({ restoreFocus: false });
+    goToHash("#checkout");
+  }
+
+  function showCart() {
+    closeNavMenu();
+    closeDropdowns();
+    closeSearch({ restoreFocus: false });
+    closeCartDrawer({ restoreFocus: false });
+    currentProduct = null;
+    collectionSection.hidden = true;
+    productPage.hidden = true;
+    checkoutPage.hidden = true;
+    authPage.hidden = true;
+    accountPage.hidden = true;
+    document.body.classList.remove("auth-mode");
+    productDetail.innerHTML = "";
+    cartPage.hidden = false;
+    renderCart();
+    document.title = "Your cart — Craftopia";
+    navLinks.forEach((link) => {
+      link.classList.remove("is-active");
+      link.removeAttribute("aria-current");
+    });
+    window.scrollTo({ top: 0, behavior: "auto" });
+    if (cartTitle) cartTitle.focus({ preventScroll: true });
+  }
+
+  function showCheckout() {
+    closeNavMenu();
+    closeDropdowns();
+    closeSearch({ restoreFocus: false });
+    closeCartDrawer({ restoreFocus: false });
+    currentProduct = null;
+    collectionSection.hidden = true;
+    productPage.hidden = true;
+    cartPage.hidden = true;
+    authPage.hidden = true;
+    accountPage.hidden = true;
+    checkoutPage.hidden = false;
+    document.body.classList.remove("auth-mode");
+    document.title = "Checkout — Craftopia";
+    checkoutError = "";
+    checkoutBusy = false;
+    checkoutSuccess = null;
+    navLinks.forEach((link) => {
+      link.classList.remove("is-active");
+      link.removeAttribute("aria-current");
+    });
+    window.scrollTo({ top: 0, behavior: "auto" });
+    renderCheckout();
+    if (checkoutTitle) checkoutTitle.focus({ preventScroll: true });
+  }
+
+  // ---------- account (Firebase Google Sign-In) ----------
+
+  const GOOGLE_ICON = `
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+    </svg>
+  `;
+
+  function loadNewsletterPreference() {
+    try {
+      return localStorage.getItem(NEWSLETTER_KEY) === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  function saveNewsletterPreference() {
+    try {
+      localStorage.setItem(NEWSLETTER_KEY, String(newsletterChecked));
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
+  function updateProfileLink() {
+    if (!profileLink) return;
+
+    if (currentUser) {
+      const email = currentUser.email || "Google account";
+      profileLink.setAttribute("aria-label", `Account — signed in as ${email}`);
+      profileLink.title = email;
+    } else {
+      profileLink.setAttribute("aria-label", "Sign in");
+      profileLink.title = "Sign in";
+    }
+  }
+
+  function updateAuthTitle() {
+    document.title = currentUser ? "Your account — Craftopia" : "Sign in — Craftopia";
+  }
+
+  function googleAuthErrorMessage(error) {
+    switch (error?.code) {
+      case "auth/popup-closed-by-user":
+      case "auth/cancelled-popup-request":
+        return "Google sign-in was cancelled.";
+      case "auth/popup-blocked":
+        return "Your browser blocked the sign-in popup. Allow popups for this site and try again.";
+      case "auth/unauthorized-domain":
+        return "This domain isn't authorized for Google sign-in. Add it under Firebase Authentication → Settings → Authorized domains.";
+      case "auth/operation-not-allowed":
+        return "Google sign-in isn't enabled in Firebase. Enable it under Authentication → Sign-in method.";
+      case "auth/network-request-failed":
+        return "Network error. Check your connection and try again.";
+      case "auth/account-exists-with-different-credential":
+        return "An account already exists with this email using a different sign-in method.";
+      default:
+        return "Couldn't sign in with Google. Please try again.";
+    }
+  }
+
+  function renderAuth() {
+    if (!authReady) {
+      authPanel.innerHTML = `
+        <div class="auth-loading" role="status">
+          <span class="auth-spinner" aria-hidden="true"></span>
+          Checking sign-in…
+        </div>
+      `;
+      return;
+    }
+
+    authPanel.innerHTML = `
+      <h1 class="auth-title" id="authTitle" tabindex="-1">Sign in</h1>
+      <p class="auth-subtitle">Sign in or create an account</p>
+      <div class="auth-google">
+        <button class="google-button" type="button" id="googleSignIn" ${authBusy ? "disabled" : ""}>
+          ${GOOGLE_ICON}
+          <span>${authBusy ? "Connecting…" : "Continue with Google"}</span>
+        </button>
+      </div>
+      ${authError ? `<p class="auth-error" role="alert">${escapeHtml(authError)}</p>` : ""}
+      <label class="auth-check">
+        <input type="checkbox" id="authNewsletter" ${newsletterChecked ? "checked" : ""}>
+        <span>Email me with news and offers</span>
+      </label>
+      <p class="auth-terms">By continuing, you agree to our <button class="auth-link" type="button" title="Terms page coming soon">Terms of service</button></p>
+    `;
+
+    const title = document.getElementById("authTitle");
+    if (title) title.focus({ preventScroll: true });
+  }
+
+  function showAccount() {
+    closeNavMenu();
+    closeDropdowns();
+    closeSearch({ restoreFocus: false });
+    closeCartDrawer({ restoreFocus: false });
+    currentProduct = null;
+    collectionSection.hidden = true;
+    productPage.hidden = true;
+    productDetail.innerHTML = "";
+    cartPage.hidden = true;
+    checkoutPage.hidden = true;
+    document.body.classList.add("auth-mode");
+    authError = "";
+    window.scrollTo({ top: 0, behavior: "auto" });
+
+    if (authReady && currentUser) {
+      authPage.hidden = true;
+      accountPage.hidden = false;
+      accountTab = "orders";
+      addressFormOpen = false;
+      accountDataError = "";
+      updateAccountTitle();
+      renderAccount();
+      loadOrders();
+      return;
+    }
+
+    accountPage.hidden = true;
+    authPage.hidden = false;
+    updateAuthTitle();
+    renderAuth();
+  }
+
+  async function handleGoogleSignIn() {
+    if (authBusy) return;
+
+    authBusy = true;
+    authError = "";
+    renderAuth();
+
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      authBusy = false;
+      authError = googleAuthErrorMessage(error);
+      renderAuth();
+    }
+  }
+
+  async function handleSignOut() {
+    if (authBusy) return;
+
+    authBusy = true;
+    authError = "";
+    if (!accountPage.hidden) renderAccountContent();
+    else renderAuth();
+
+    try {
+      await signOut(auth);
+    } catch {
+      authBusy = false;
+      authError = "Couldn't sign out. Please try again.";
+      if (!accountPage.hidden) renderAccountContent();
+      else renderAuth();
+    }
+  }
+
+  const PIN_ICON = `
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"></path>
+      <circle cx="12" cy="10" r="2.5"></circle>
+    </svg>
+  `;
+
+  function updateAccountTitle() {
+    document.title = accountTab === "profile" ? "Profile — Craftopia" : "Orders — Craftopia";
+  }
+
+  function addressesCollection(uid) {
+    return collection(db, "users", uid, "addresses");
+  }
+
+  async function loadAddressesFromFirestore(uid) {
+    try {
+      const snapshot = await getDocs(addressesCollection(uid));
+
+      if (!currentUser || currentUser.uid !== uid) return;
+
+      addresses = snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }));
+      addresses.sort((a, b) => {
+        const aTime =
+          a.createdAt && typeof a.createdAt.toMillis === "function" ? a.createdAt.toMillis() : 0;
+        const bTime =
+          b.createdAt && typeof b.createdAt.toMillis === "function" ? b.createdAt.toMillis() : 0;
+        return aTime - bTime;
+      });
+
+      accountDataError = "";
+      if (!accountPage.hidden && accountTab === "profile") renderAccountContent();
+      if (!checkoutPage.hidden) {
+        if (!checkoutDraft || (!checkoutDraft.fullName && !checkoutDraft.phone && !checkoutDraft.address)) {
+          checkoutDraft = null;
+        }
+        renderCheckout();
+      }
+    } catch (error) {
+      console.error("Couldn't load addresses from Firestore:", error);
+      if (!currentUser || currentUser.uid !== uid) return;
+
+      accountDataError = "Couldn't load your saved addresses. Check your Firestore rules.";
+      if (!accountPage.hidden && accountTab === "profile") renderAccountContent();
+    }
+  }
+
+  async function saveAddressFromForm(form) {
+    if (!currentUser) return;
+
+    const data = new FormData(form);
+    const address = {
+      fullName: String(data.get("fullName") || "").trim(),
+      phone: String(data.get("phone") || "").trim(),
+      address: String(data.get("address") || "").trim(),
+      city: String(data.get("city") || "").trim(),
+      pin: String(data.get("pin") || "").trim(),
+    };
+
+    if (!address.fullName || !address.address || !address.city || !address.pin) return;
+
+    const uid = currentUser.uid;
+
+    try {
+      await addDoc(addressesCollection(uid), {
+        ...address,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (!currentUser || currentUser.uid !== uid) return;
+
+      addressFormOpen = false;
+      accountDataError = "";
+      await loadAddressesFromFirestore(uid);
+    } catch (error) {
+      console.error("Couldn't save address to Firestore:", error);
+      accountDataError = "Couldn't save the address. Check your Firestore rules and try again.";
+      renderAccountContent();
+    }
+  }
+
+  async function removeAddress(addressId) {
+    if (!currentUser) return;
+
+    const uid = currentUser.uid;
+
+    try {
+      await deleteDoc(doc(db, "users", uid, "addresses", addressId));
+
+      if (!currentUser || currentUser.uid !== uid) return;
+
+      addresses = addresses.filter((address) => address.id !== addressId);
+      accountDataError = "";
+      renderAccountContent();
+    } catch (error) {
+      console.error("Couldn't remove address from Firestore:", error);
+      accountDataError = "Couldn't remove the address. Check your Firestore rules and try again.";
+      renderAccountContent();
+    }
+  }
+
+  async function syncUserProfile(user) {
+    try {
+      const ref = doc(db, "users", user.uid);
+      const snapshot = await getDoc(ref);
+      const profile = {
+        email: user.email || "",
+        displayName: user.displayName || "",
+        photoURL: user.photoURL || "",
+        updatedAt: serverTimestamp(),
+      };
+
+      if (snapshot.exists()) {
+        await setDoc(ref, profile, { merge: true });
+      } else {
+        await setDoc(ref, { ...profile, createdAt: serverTimestamp() });
+      }
+    } catch (error) {
+      console.error("Couldn't sync profile to Firestore:", error);
+      if (!currentUser || currentUser.uid !== user.uid) return;
+
+      accountDataError = "Couldn't save your profile. Check your Firestore rules.";
+      if (!accountPage.hidden && accountTab === "profile") renderAccountContent();
+    }
+  }
+
+  function addressHTML(address) {
+    return `
+      <div class="account-address-item">
+        <div>
+          <strong>${escapeHtml(address.fullName)}</strong>
+          <p>${escapeHtml(address.address)}, ${escapeHtml(address.city)} ${escapeHtml(address.pin)}</p>
+          ${address.phone ? `<p>${escapeHtml(address.phone)}</p>` : ""}
+        </div>
+        <button class="account-address-remove" type="button" data-remove-address="${escapeHtml(address.id)}">Remove</button>
+      </div>
+    `;
+  }
+
+  function orderStatusLabel(status) {
+    switch (status) {
+      case "paid":
+        return "Paid";
+      case "failed":
+      case "payment_failed":
+        return "Payment failed";
+      case "expired":
+        return "Expired";
+      case "cancelled":
+        return "Cancelled";
+      case "pending_payment":
+      default:
+        return "Payment pending";
+    }
+  }
+
+  function formatOrderDate(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  }
+
+  function orderCardHTML(order) {
+    const itemCount = (order.items || []).reduce(
+      (sum, item) => sum + (Number(item.quantity) || 0),
+      0
+    );
+    const totalPaise = Number(order.totalPaise);
+    const status = String(order.status || "pending_payment");
+    const safeStatus = ["paid", "failed", "payment_failed", "expired", "cancelled", "pending_payment"].includes(
+      status
+    )
+      ? status
+      : "pending_payment";
+    const id = escapeHtml(String(order.id || "").slice(0, 8));
+
+    return `
+      <article class="account-order">
+        <div class="account-order-head">
+          <span class="account-order-id">Order #${id}</span>
+          <span class="account-order-status account-order-status--${safeStatus}">
+            ${escapeHtml(orderStatusLabel(status))}
+          </span>
+        </div>
+        <p class="account-order-meta">
+          ${escapeHtml(formatOrderDate(order.createdAt))} · ${itemCount} item${itemCount === 1 ? "" : "s"}
+        </p>
+        <p class="account-order-total">
+          ${Number.isFinite(totalPaise) ? formatPrice(totalPaise / 100) : "—"}
+        </p>
+      </article>
+    `;
+  }
+
+  async function loadOrders() {
+    if (!currentUser) return;
+
+    if (!API_CONFIGURED) {
+      ordersLoading = false;
+      ordersError = "Order history will appear once the checkout backend is configured.";
+      if (!accountPage.hidden && accountTab === "orders") renderAccountContent();
+      return;
+    }
+
+    const uid = currentUser.uid;
+    ordersLoading = true;
+    ordersError = "";
+    if (!accountPage.hidden && accountTab === "orders") renderAccountContent();
+
+    try {
+      const data = await apiFetch("/orders");
+      if (!currentUser || currentUser.uid !== uid) return;
+      accountOrders = Array.isArray(data.orders) ? data.orders : [];
+    } catch (error) {
+      if (!currentUser || currentUser.uid !== uid) return;
+      ordersError = error.message || "Couldn't load your orders.";
+    } finally {
+      if (currentUser && currentUser.uid === uid) {
+        ordersLoading = false;
+        if (!accountPage.hidden && accountTab === "orders") renderAccountContent();
+      }
+    }
+  }
+
+  function ordersHTML() {
+    const tiles = PRODUCTS.slice(0, 4)
+      .map((product) => {
+        const [p1, p2, p3, p4] = product.palette;
+        const icon = ICONS[product.art] || ICONS.art;
+        const media = product.image
+          ? `<img class="account-collage-photo" src="${escapeHtml(product.image)}" alt="">`
+          : `<span class="product-art product-art--collage">${icon}</span>`;
+        return `
+          <div class="account-collage-tile${product.image ? " account-collage-tile--photo" : ""}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};">
+            ${media}
+          </div>
+        `;
+      })
+      .join("");
+
+    const ordersMarkup = ordersLoading
+      ? '<p class="account-orders-status">Loading orders…</p>'
+      : ordersError
+        ? `<p class="account-orders-status account-orders-error" role="alert">${escapeHtml(ordersError)}</p>`
+        : accountOrders.length
+          ? `
+            <div class="account-orders">
+              <h2 class="account-orders-title">Your orders</h2>
+              <div class="account-order-list">${accountOrders.map(orderCardHTML).join("")}</div>
+            </div>
+          `
+          : "";
+
+    return `
+      <div class="account-card account-welcome">
+        <div class="account-welcome-head">
+          <div>
+            <h2 class="account-welcome-title">Welcome</h2>
+            <p class="account-welcome-copy">Ready to shop?</p>
+          </div>
+          <a class="account-shop-now" href="#browse">Shop now</a>
+        </div>
+        <div class="account-collage" aria-hidden="true">${tiles}</div>
+      </div>
+      ${ordersMarkup}
+    `;
+  }
+
+  function profileHTML() {
+    const email = escapeHtml((currentUser && currentUser.email) || "Google account");
+
+    const addressList = addresses.length
+      ? `<div class="account-address-list">${addresses.map(addressHTML).join("")}</div>`
+      : `
+        <div class="account-row">
+          <span class="account-row-left">
+            <span class="account-icon-circle">${PIN_ICON}</span>
+            <span>No addresses added</span>
+          </span>
+        </div>
+      `;
+
+    const addressForm = addressFormOpen
+      ? `
+        <form class="account-address-form" id="addressForm">
+          <div class="account-form-grid">
+            <label>Full name<input name="fullName" required autocomplete="name" maxlength="80"></label>
+            <label>Phone<input name="phone" autocomplete="tel" maxlength="20"></label>
+            <label class="account-form-wide">Address<input name="address" required autocomplete="street-address" maxlength="200"></label>
+            <label>City<input name="city" required autocomplete="address-level2" maxlength="80"></label>
+            <label>PIN code<input name="pin" required inputmode="numeric" autocomplete="postal-code" maxlength="10"></label>
+          </div>
+          <div class="account-form-actions">
+            <button class="account-small-button account-small-button--dark" type="submit">Save address</button>
+            <button class="account-text-button" type="button" id="cancelAddressButton">Cancel</button>
+          </div>
+        </form>
+      `
+      : "";
+
+    return `
+      <div class="account-section">
+        <div class="account-section-head">
+          <h2 class="account-section-title">Contact</h2>
+          <button class="account-small-button" type="button" id="editContactButton">Edit</button>
+        </div>
+        <div class="account-row">
+          <span class="account-row-label">Email</span>
+          <span class="account-row-value">${email}</span>
+        </div>
+        <p class="account-inline-note" id="contactNote" hidden>Your email is managed by your Google account.</p>
+      </div>
+
+      <div class="account-section">
+        <div class="account-section-head">
+          <h2 class="account-section-title">Addresses</h2>
+          <button class="account-small-button" type="button" id="addAddressButton">Add</button>
+        </div>
+        ${addressList}
+        ${addressForm}
+        <p class="account-address-note">Addresses are saved to your account.</p>
+      </div>
+
+      ${accountDataError ? `<p class="account-inline-note" role="alert">${escapeHtml(accountDataError)}</p>` : ""}
+      ${authError ? `<p class="account-inline-note" role="alert">${escapeHtml(authError)}</p>` : ""}
+
+      <div class="account-actions">
+        <button class="account-signout" type="button" id="signOutButton" ${authBusy ? "disabled" : ""}>${authBusy ? "Signing out…" : "Sign out"}</button>
+        <button class="account-signout-all" type="button" id="signOutAllButton">Sign out of all devices</button>
+      </div>
+      <p class="account-notice" id="accountNotice" hidden></p>
+    `;
+  }
+
+  function renderAccountContent() {
+    accountContent.innerHTML = accountTab === "profile" ? profileHTML() : ordersHTML();
+  }
+
+  function renderAccount() {
+    accountTabs.forEach((button) => {
+      const isActive = button.dataset.accountTab === accountTab;
+      button.classList.toggle("is-active", isActive);
+      if (isActive) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
+
+    renderAccountContent();
+  }
+
+  function selectAccountTab(tab) {
+    accountTab = tab === "profile" ? "profile" : "orders";
+    addressFormOpen = false;
+    updateAccountTitle();
+    renderAccount();
+
+    if (accountTab === "orders") loadOrders();
+  }
+
+  // ---------- checkout ----------
+
+  function showWorkerBanner() {
+    if (!workerBanner || workerBannerDismissed) return;
+    workerBanner.hidden = false;
+  }
+
+  function hideWorkerBanner() {
+    workerAvailable = true;
+    if (workerBanner) workerBanner.hidden = true;
+  }
+
+  async function checkWorkerHealth() {
+    if (!API_CONFIGURED) {
+      workerAvailable = false;
+      showWorkerBanner();
+      return false;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const response = await fetch(`${API_ROOT}/health`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      workerAvailable = response.ok;
+    } catch {
+      workerAvailable = false;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (workerAvailable) hideWorkerBanner();
+    else showWorkerBanner();
+
+    if (!checkoutPage.hidden) renderCheckout();
+    if (!accountPage.hidden && accountTab === "orders") renderAccountContent();
+    return workerAvailable;
+  }
+
+  async function apiFetch(path, options = {}) {
+    if (!API_CONFIGURED) {
+      throw new Error("The checkout backend isn't configured yet.");
+    }
+    if (!currentUser) {
+      throw new Error("Sign in to continue.");
+    }
+
+    let token;
+    try {
+      token = await currentUser.getIdToken();
+    } catch {
+      throw new Error("Your session expired. Please sign in again.");
+    }
+
+    let appCheckToken = "";
+    if (appCheck) {
+      try {
+        appCheckToken = (await getAppCheckToken(appCheck, false)).token;
+      } catch {
+        throw new Error("Could not verify this browser. Reload the page and try again.");
+      }
+    }
+
+    let response;
+    try {
+      response = await fetch(`${API_ROOT}${path}`, {
+        ...options,
+        headers: {
+          ...(options.body ? { "Content-Type": "application/json" } : {}),
+          ...(options.headers || {}),
+          Authorization: `Bearer ${token}`,
+          ...(appCheckToken ? { "X-Firebase-AppCheck": appCheckToken } : {}),
+        },
+      });
+    } catch {
+      workerAvailable = false;
+      showWorkerBanner();
+      throw new Error("Can't reach the checkout service. Is the Worker running?");
+    }
+
+    workerAvailable = true;
+    hideWorkerBanner();
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (!response.ok) {
+      const error = new Error(data?.error?.message || `Request failed (${response.status}).`);
+      error.status = response.status;
+      error.code = data?.error?.code;
+      throw error;
+    }
+
+    return data;
+  }
+
+  function getCheckoutDraft() {
+    if (!checkoutDraft) {
+      const saved = addresses[0] || {};
+      checkoutDraft = {
+        fullName: saved.fullName || "",
+        phone: saved.phone || "",
+        address: saved.address || "",
+        city: saved.city || "",
+        pin: saved.pin || "",
+        note: cartNote || "",
+      };
+    }
+    return checkoutDraft;
+  }
+
+  function checkoutCartLines() {
+    return cart
+      .map((entry) => {
+        const product = PRODUCTS.find((item) => item.id === entry.id);
+        if (!product) return null;
+        return { ...entry, product, lineTotal: product.price * entry.quantity };
+      })
+      .filter(Boolean);
+  }
+
+  function renderCheckout() {
+    if (!authReady) {
+      checkoutContent.innerHTML = `
+        <div class="checkout-card checkout-gate">
+          <div class="auth-loading" role="status">
+            <span class="auth-spinner" aria-hidden="true"></span>
+            Checking sign-in…
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (!currentUser) {
+      checkoutContent.innerHTML = `
+        <div class="checkout-card checkout-gate">
+          <h2 class="checkout-gate-title">Sign in to check out</h2>
+          <p class="checkout-gate-copy">Your cart and saved addresses will be waiting.</p>
+          <button class="google-button checkout-google" type="button" id="checkoutSignIn">
+            ${GOOGLE_ICON}
+            <span>Continue with Google</span>
+          </button>
+          <a class="continue-link" href="#cart">Back to cart</a>
+        </div>
+      `;
+      return;
+    }
+
+    if (checkoutSuccess) {
+      checkoutContent.innerHTML = `
+        <div class="checkout-card checkout-success">
+          <p class="checkout-kicker">Payment confirmed</p>
+          <h2 class="checkout-success-title">Thank you</h2>
+          <p class="checkout-success-copy">
+            Order <strong>#${escapeHtml(String(checkoutSuccess.orderId).slice(0, 8))}</strong>
+            ${Number.isFinite(checkoutSuccess.totalPaise) ? ` · ${formatPrice(checkoutSuccess.totalPaise / 100)}` : ""}
+          </p>
+          <p class="checkout-success-copy">
+            We’ll email you from Razorpay, and your order will appear in the Orders tab.
+          </p>
+          <div class="checkout-success-actions">
+            <a class="button button--solid" href="#account">View orders</a>
+            <a class="button button--outline" href="#browse">Continue shopping</a>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (!cart.length) {
+      checkoutContent.innerHTML = `
+        <div class="checkout-card checkout-gate">
+          <h2 class="checkout-gate-title">Your cart is empty</h2>
+          <p class="checkout-gate-copy">Add a piece before checking out.</p>
+          <a class="button button--solid" href="#browse">Shop now</a>
+        </div>
+      `;
+      return;
+    }
+
+    const draft = getCheckoutDraft();
+    const lines = checkoutCartLines();
+    const clientTotal = lines.reduce((sum, line) => sum + line.lineTotal, 0);
+    const backendNote = !API_CONFIGURED
+      ? '<p class="checkout-error" role="alert">The checkout backend is not configured yet. Set API_BASE_URL in js/api-config.js.</p>'
+      : workerAvailable === false
+        ? '<div class="checkout-preview-note" role="status"><strong>Local preview — checkout is offline.</strong> Start the Worker with <code>cd worker &amp;&amp; npm install &amp;&amp; npm run dev</code>, then press <strong>Retry</strong> in the banner above.</div>'
+        : "";
+
+    checkoutContent.innerHTML = `
+      <div class="checkout-layout">
+        <form class="checkout-card checkout-form" id="checkoutForm">
+          <p class="checkout-kicker">Contact</p>
+          <p class="checkout-email">${escapeHtml(currentUser.email || "Google account")}</p>
+
+          <h2 class="checkout-subtitle">Shipping details</h2>
+          <div class="checkout-fields">
+            <label class="checkout-field checkout-field--wide">
+              Full name
+              <input name="fullName" required autocomplete="name" maxlength="80" value="${escapeHtml(draft.fullName)}">
+            </label>
+            <label class="checkout-field">
+              Phone
+              <input name="phone" required autocomplete="tel" maxlength="20" value="${escapeHtml(draft.phone)}">
+            </label>
+            <label class="checkout-field checkout-field--wide">
+              Address
+              <input name="address" required autocomplete="street-address" maxlength="200" value="${escapeHtml(draft.address)}">
+            </label>
+            <label class="checkout-field">
+              City
+              <input name="city" required autocomplete="address-level2" maxlength="80" value="${escapeHtml(draft.city)}">
+            </label>
+            <label class="checkout-field">
+              PIN code
+              <input name="pin" required inputmode="numeric" autocomplete="postal-code" maxlength="10" value="${escapeHtml(draft.pin)}">
+            </label>
+            <label class="checkout-field checkout-field--wide">
+              Order note
+              <textarea name="note" rows="3" maxlength="500">${escapeHtml(draft.note)}</textarea>
+            </label>
+          </div>
+
+          ${checkoutError ? `<p class="checkout-error" role="alert">${escapeHtml(checkoutError)}</p>` : ""}
+          ${backendNote}
+
+          <button class="button button--solid checkout-pay" type="submit" ${checkoutBusy || !API_CONFIGURED || workerAvailable === false ? "disabled" : ""}>
+            ${checkoutBusy ? "Processing…" : `Pay ${formatPrice(clientTotal)}`}
+          </button>
+          <p class="checkout-legal">
+            Payments are processed securely by Razorpay. Craftopia never stores card details.
+          </p>
+        </form>
+
+        <aside class="checkout-card checkout-summary">
+          <h2 class="checkout-subtitle">Order summary</h2>
+          <div class="checkout-lines">
+            ${lines
+              .map(
+                (line) => `
+                  <div class="checkout-line">
+                    <span>${escapeHtml(line.product.name)} × ${line.quantity}</span>
+                    <span>${formatPrice(line.lineTotal)}</span>
+                  </div>
+                `
+              )
+              .join("")}
+          </div>
+          <div class="checkout-total-row">
+            <span>Subtotal</span>
+            <span>${formatPrice(clientTotal)}</span>
+          </div>
+          <div class="checkout-total-row">
+            <span>Shipping <em>temporary</em></span>
+            <span>${formatPrice(0)}</span>
+          </div>
+          <div class="checkout-total-row">
+            <span>Tax <em>temporary</em></span>
+            <span>${formatPrice(0)}</span>
+          </div>
+          <div class="checkout-total-row checkout-total-row--grand">
+            <span>Total</span>
+            <span>${formatPrice(clientTotal)}</span>
+          </div>
+          <p class="checkout-legal">
+            Final prices and totals are recalculated on the server before payment.
+          </p>
+        </aside>
+      </div>
+    `;
+  }
+
+  function loadRazorpayScript() {
+    if (window.Razorpay) return Promise.resolve();
+    if (loadRazorpayScript.promise) return loadRazorpayScript.promise;
+
+    loadRazorpayScript.promise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => {
+        loadRazorpayScript.promise = null;
+        reject(new Error("Could not load Razorpay Checkout."));
+      };
+      document.head.appendChild(script);
+    });
+
+    return loadRazorpayScript.promise;
+  }
+
+  async function startCheckout(draft) {
+    if (checkoutBusy) return;
+    if (!currentUser) {
+      checkoutError = "Sign in to continue.";
+      renderCheckout();
+      return;
+    }
+
+    checkoutBusy = true;
+    checkoutError = "";
+    renderCheckout();
+
+    try {
+      const data = await apiFetch("/checkout/create", {
+        method: "POST",
+        body: JSON.stringify({
+          items: cart.map(({ id, quantity }) => ({ id, quantity })),
+          address: {
+            fullName: draft.fullName,
+            phone: draft.phone,
+            address: draft.address,
+            city: draft.city,
+            pin: draft.pin,
+          },
+          note: draft.note,
+        }),
+      });
+
+      checkoutAmountPaise = Number(data.amountPaise) || 0;
+      await openRazorpayCheckout(data, draft);
+    } catch (error) {
+      checkoutBusy = false;
+      checkoutError = error.message || "Couldn't start checkout.";
+      renderCheckout();
+    }
+  }
+
+  async function openRazorpayCheckout(data, draft) {
+    await loadRazorpayScript();
+    if (!window.Razorpay) throw new Error("Could not load Razorpay Checkout.");
+
+    let settled = false;
+    const checkout = new window.Razorpay({
+      key: data.keyId,
+      amount: data.amountPaise,
+      currency: data.currency,
+      name: "Craftopia",
+      description: `Order ${String(data.orderId).slice(0, 8)}`,
+      order_id: data.razorpayOrderId,
+      prefill: {
+        name: draft.fullName,
+        email: currentUser?.email || "",
+        contact: draft.phone,
+      },
+      notes: { orderId: data.orderId },
+      theme: { color: "#0b2a72" },
+      handler: (response) => {
+        settled = true;
+        verifyCheckoutPayment(data.orderId, response);
+      },
+      modal: {
+        ondismiss: () => {
+          if (settled) return;
+          checkoutBusy = false;
+          checkoutError = "Payment was not completed. Your cart is still saved.";
+          renderCheckout();
+        },
+      },
+    });
+
+    checkout.on("payment.failed", (response) => {
+      settled = true;
+      checkoutBusy = false;
+      checkoutError = response?.error?.description || "Payment failed. Please try again.";
+      renderCheckout();
+    });
+
+    checkout.open();
+  }
+
+  async function verifyCheckoutPayment(orderId, response) {
+    checkoutBusy = true;
+    checkoutError = "";
+    renderCheckout();
+
+    try {
+      const result = await apiFetch("/checkout/verify", {
+        method: "POST",
+        body: JSON.stringify({
+          orderId,
+          razorpayOrderId: response.razorpay_order_id,
+          razorpayPaymentId: response.razorpay_payment_id,
+          razorpaySignature: response.razorpay_signature,
+        }),
+      });
+
+      if (result.status === "paid") {
+        finishCheckout(orderId);
+        return;
+      }
+      if (result.status === "failed") {
+        checkoutBusy = false;
+        checkoutError = "Payment failed. No payment was captured.";
+        renderCheckout();
+        return;
+      }
+    } catch (error) {
+      // The webhook may still confirm the payment. Poll before showing an error.
+      checkoutError = error.message || "";
+    }
+
+    await pollCheckoutOrder(orderId);
+  }
+
+  async function pollCheckoutOrder(orderId) {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      if (checkoutPage.hidden) return;
+
+      try {
+        const data = await apiFetch(`/orders/${encodeURIComponent(orderId)}`);
+        if (data?.order?.status === "paid") {
+          finishCheckout(orderId, data.order.totalPaise);
+          return;
+        }
+        if (data?.order?.status === "failed" || data?.order?.status === "payment_failed") {
+          checkoutBusy = false;
+          checkoutError = "Payment failed. No payment was captured.";
+          renderCheckout();
+          return;
+        }
+        if (data?.order?.status === "expired") {
+          checkoutBusy = false;
+          checkoutError = "The stock hold for this order expired. Please place the order again.";
+          renderCheckout();
+          return;
+        }
+      } catch {
+        // Keep polling while the webhook settles.
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+
+    if (checkoutPage.hidden) return;
+
+    // The webhook may have cleared the Firestore cart while we were polling.
+    if (currentUser) await syncCartForUser(currentUser);
+
+    checkoutBusy = false;
+    checkoutError = "Payment is still being confirmed. Check the Orders tab in a moment.";
+    renderCheckout();
+  }
+
+  function finishCheckout(orderId, totalPaise = checkoutAmountPaise) {
+    closeCartDrawer({ restoreFocus: false });
+    cart = [];
+    cartNote = "";
+    checkoutDraft = null;
+    checkoutBusy = false;
+    checkoutError = "";
+    checkoutSuccess = {
+      orderId,
+      totalPaise: Number(totalPaise) || checkoutAmountPaise,
+    };
+    accountOrders = [];
+
+    try {
+      localStorage.removeItem(CART_KEY);
+      localStorage.removeItem(CART_NOTE_KEY);
+    } catch {
+      // Ignore storage failures.
+    }
+
+    updateCartBadge();
+    if (!checkoutPage.hidden) renderCheckout();
+  }
+
+  function viewFromHash() {
+    return location.hash === "#all-products" ? "all-products" : "browse";
+  }
+
+  // ---------- dropdowns ----------
+
+  function dropdownNamed(name) {
+    return dropdowns.find((dropdown) => dropdown.dataset.dropdown === name);
+  }
+
+  function setDropdownSelection(name, value) {
+    const dropdown = dropdownNamed(name);
+    if (!dropdown) return;
+
+    const options = Array.from(dropdown.querySelectorAll(".dropdown-option"));
+    const selected = options.find((option) => option.dataset.value === value);
+    if (!selected) return;
+
+    dropdown.querySelector(".dropdown-value").textContent = selected.textContent.trim();
+    options.forEach((option) => option.classList.toggle("is-selected", option === selected));
+  }
+
+  function closeDropdowns() {
+    dropdowns.forEach((dropdown) => {
+      dropdown.classList.remove("is-open");
+      dropdown.querySelector(".dropdown-trigger").setAttribute("aria-expanded", "false");
+    });
+  }
+
+  function setActiveNav(view) {
+    navLinks.forEach((link) => {
+      const isActive = link.dataset.view === view;
+      link.classList.toggle("is-active", isActive);
+      if (isActive) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    });
+  }
+
+  function clearCategory() {
+    state.category = null;
+    state.subCategory = null;
+    syncCategoryButtons();
+  }
+
+  function openNavMenu() {
+    navDropdown.classList.add("is-open");
+    allProductsLink.setAttribute("aria-expanded", "true");
+  }
+
+  function closeNavMenu() {
+    navDropdown.classList.remove("is-open");
+    allProductsLink.setAttribute("aria-expanded", "false");
+  }
+
+  function applyView(view) {
+    if (!VIEWS[view]) view = "browse";
+    showCollection();
+    state.view = view;
+    clearCategory();
+
+    // Each view starts at its own default order.
+    state.sort = VIEWS[view].defaultSort;
+    setDropdownSelection("sort", state.sort);
+
+    setActiveNav(view);
+
+    const hash = view === "all-products" ? "#all-products" : "#browse";
+    if (location.search) {
+      history.replaceState(null, "", `${location.pathname}${hash}`);
+    }
+    lastListingUrl = hash;
+    render();
+  }
+
+  function goToHash(hash) {
+    const target = `${location.pathname}${hash}`;
+    const current = `${location.pathname}${location.search}${location.hash}`;
+    if (current !== target) {
+      history.pushState(null, "", target);
+    }
+    handleRoute();
+  }
+
+  function selectCategory(label) {
+    if (label === MAGAZINE_CATEGORY) {
+      history.pushState(null, "", `?category=${MAGAZINE_SLUG}`);
+      openCategoryView(MAGAZINE_CATEGORY, null);
+      return;
+    }
+
+    history.pushState(null, "", `${location.pathname}#all-products`);
+    openCategoryView(label, null);
+  }
+
+  function selectMagazineSub(slug) {
+    const href = slug
+      ? `?category=${MAGAZINE_SLUG}&sub=${encodeURIComponent(slug)}`
+      : `?category=${MAGAZINE_SLUG}`;
+    history.pushState(null, "", href);
+    openCategoryView(MAGAZINE_CATEGORY, slug || null);
+  }
+
+  // ---------- events ----------
+
+  dropdowns.forEach((dropdown) => {
+    const name = dropdown.dataset.dropdown;
+    const trigger = dropdown.querySelector(".dropdown-trigger");
+    const options = Array.from(dropdown.querySelectorAll(".dropdown-option"));
+
+    trigger.addEventListener("click", () => {
+      const willOpen = !dropdown.classList.contains("is-open");
+      closeDropdowns();
+
+      if (willOpen) {
+        dropdown.classList.add("is-open");
+        trigger.setAttribute("aria-expanded", "true");
+      }
+    });
+
+    options.forEach((option) => {
+      option.addEventListener("click", () => {
+        const value = option.dataset.value;
+
+        if (name === "availability") state.availability = value;
+        if (name === "price") state.price = value;
+        if (name === "sort") state.sort = value;
+
+        setDropdownSelection(name, value);
+        closeDropdowns();
+        trigger.focus();
+        render();
+      });
+    });
+  });
+
+  allProductsLink.addEventListener("click", (event) => {
+    event.preventDefault();
+
+    const wasOpen = navDropdown.classList.contains("is-open");
+    closeNavMenu();
+    if (!wasOpen) openNavMenu();
+
+    if (location.hash !== "#all-products" || location.search) {
+      history.pushState(null, "", `${location.pathname}#all-products`);
+    }
+    applyView("all-products");
+  });
+
+  categoryButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      const sub = button.dataset.subSlug;
+      if (sub) selectMagazineSub(sub);
+      else selectCategory(button.dataset.category);
+      closeNavMenu();
+      closeDropdowns();
+      allProductsLink.focus();
+    });
+  });
+
+  if (subcategoryBar) {
+    subcategoryBar.addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-sub-slug]");
+      if (!chip) return;
+      selectMagazineSub(chip.dataset.subSlug || null);
+    });
+  }
+
+  if (searchToggle) {
+    searchToggle.addEventListener("click", () => {
+      if (searchOverlay && !searchOverlay.hidden) closeSearch();
+      else openSearch();
+    });
+  }
+
+  if (searchClose) {
+    searchClose.addEventListener("click", () => closeSearch());
+  }
+
+  if (searchOverlay) {
+    searchOverlay.addEventListener("click", (event) => {
+      if (event.target.closest("[data-search-close]")) closeSearch();
+      if (event.target.closest("[data-search-result]")) closeSearch({ restoreFocus: false });
+    });
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => renderSearchResults(searchInput.value));
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        const first = searchResults && searchResults.querySelector("a");
+        if (first) {
+          event.preventDefault();
+          first.click();
+        }
+      }
+      if (event.key === "ArrowDown") {
+        const first = searchResults && searchResults.querySelector("a");
+        if (first) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    });
+  }
+
+  if (bagLink) {
+    bagLink.addEventListener("click", (event) => {
+      event.preventDefault();
+      openCartDrawer();
+    });
+  }
+
+  if (cartDrawerClose) cartDrawerClose.addEventListener("click", () => closeCartDrawer());
+  if (cartDrawerBackdrop) cartDrawerBackdrop.addEventListener("click", () => closeCartDrawer());
+
+  if (cartDrawer) {
+    cartDrawer.addEventListener("click", (event) => {
+      const qty = event.target.closest("[data-cart-qty]");
+      if (qty) {
+        updateCartQuantity(qty.dataset.id, Number(qty.dataset.cartQty));
+        return;
+      }
+
+      const remove = event.target.closest("[data-remove]");
+      if (remove) {
+        removeFromCart(remove.dataset.remove);
+        return;
+      }
+
+      if (event.target.closest('[data-drawer-action="checkout"]')) {
+        proceedToCheckout();
+        return;
+      }
+
+      if (event.target.closest(".cart-drawer-view")) {
+        closeCartDrawer({ restoreFocus: false });
+        return;
+      }
+
+      if (event.target.closest("[data-close-drawer]")) closeCartDrawer();
+    });
+  }
+
+  if (workerRetry) workerRetry.addEventListener("click", () => checkWorkerHealth());
+  if (workerDismiss) {
+    workerDismiss.addEventListener("click", () => {
+      workerBannerDismissed = true;
+      if (workerBanner) workerBanner.hidden = true;
+    });
+  }
+
+  document.addEventListener("click", (event) => {
+    const trigger = event.target.closest("[data-policy]");
+    if (!trigger) return;
+    event.preventDefault();
+    lastPolicyTrigger = trigger;
+    openPolicy(trigger.dataset.policy);
+  });
+
+  if (policyClose) policyClose.addEventListener("click", () => closePolicy());
+  if (policyModal) {
+    policyModal.addEventListener("click", (event) => {
+      if (event.target.closest("[data-policy-close]")) closePolicy();
+    });
+  }
+
+  // All internal links go through the SPA router so the query string
+  // (?product=…, ?category=magazines…) and hash routes stay in sync.
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+
+    const link = event.target.closest("a[href]");
+    if (!link || link.target === "_blank" || link.hasAttribute("download")) return;
+
+    const href = link.getAttribute("href");
+    if (!href) return;
+
+    if (href.startsWith("?")) {
+      event.preventDefault();
+      history.pushState(null, "", href);
+      handleRoute();
+      return;
+    }
+
+    if (href.startsWith("#")) {
+      event.preventDefault();
+      goToHash(href);
+    }
+  });
+
+  productDetail.addEventListener("click", (event) => {
+    const qtyButton = event.target.closest("[data-qty]");
+
+    if (qtyButton) {
+      state.quantity = Math.min(99, Math.max(1, state.quantity + Number(qtyButton.dataset.qty)));
+      updateQuantity();
+      return;
+    }
+
+    if (event.target.closest('[data-action="add-to-cart"]') && currentProduct) {
+      addToCart(currentProduct.id, state.quantity);
+      openCartDrawer();
+      return;
+    }
+
+    if (event.target.closest('[data-action="buy-now"]') && currentProduct) {
+      addToCart(currentProduct.id, state.quantity);
+      proceedToCheckout();
+      return;
+    }
+
+    if (event.target.closest('[data-action="share"]')) shareProduct();
+  });
+
+  cartContent.addEventListener("click", (event) => {
+    const qtyButton = event.target.closest("[data-cart-qty]");
+
+    if (qtyButton) {
+      updateCartQuantity(qtyButton.dataset.id, Number(qtyButton.dataset.cartQty));
+      return;
+    }
+
+    const removeButton = event.target.closest("[data-remove]");
+
+    if (removeButton) {
+      removeFromCart(removeButton.dataset.remove);
+      return;
+    }
+
+    if (event.target.closest('[data-action="checkout"]')) {
+      proceedToCheckout();
+      return;
+    }
+  });
+
+  cartContent.addEventListener("input", (event) => {
+    if (event.target.id !== "orderInstructions") return;
+
+    cartNote = event.target.value;
+    saveCartNote();
+  });
+
+  cartContent.addEventListener("focusout", (event) => {
+    if (event.target.id !== "orderInstructions" || !currentUser) return;
+
+    clearTimeout(cartWriteTimer);
+    writeUserCart();
+  });
+
+  authPanel.addEventListener("click", (event) => {
+    if (event.target.closest("#googleSignIn")) {
+      handleGoogleSignIn();
+      return;
+    }
+
+    if (event.target.closest("#signOutButton")) handleSignOut();
+  });
+
+  authPanel.addEventListener("change", (event) => {
+    if (event.target.id !== "authNewsletter") return;
+
+    newsletterChecked = event.target.checked;
+    saveNewsletterPreference();
+  });
+
+  accountPage.addEventListener("click", (event) => {
+    const tabButton = event.target.closest("[data-account-tab]");
+
+    if (tabButton) {
+      selectAccountTab(tabButton.dataset.accountTab);
+      return;
+    }
+
+    if (event.target.closest("#accountProfileButton")) {
+      selectAccountTab("profile");
+      return;
+    }
+
+    if (event.target.closest("#editContactButton")) {
+      const note = document.getElementById("contactNote");
+      if (note) note.hidden = false;
+      return;
+    }
+
+    if (event.target.closest("#addAddressButton")) {
+      addressFormOpen = true;
+      renderAccountContent();
+      const firstInput = accountContent.querySelector('#addressForm input[name="fullName"]');
+      if (firstInput) firstInput.focus();
+      return;
+    }
+
+    if (event.target.closest("#cancelAddressButton")) {
+      addressFormOpen = false;
+      renderAccountContent();
+      return;
+    }
+
+    const removeButton = event.target.closest("[data-remove-address]");
+
+    if (removeButton) {
+      removeAddress(removeButton.dataset.removeAddress);
+      return;
+    }
+
+    if (event.target.closest("#signOutButton")) {
+      handleSignOut();
+      return;
+    }
+
+    if (event.target.closest("#signOutAllButton")) {
+      const notice = document.getElementById("accountNotice");
+      if (notice) {
+        notice.textContent =
+          "Signing out of every device requires a server-side admin action. Use Sign out to end this browser session.";
+        notice.hidden = false;
+      }
+    }
+  });
+
+  accountPage.addEventListener("submit", (event) => {
+    if (event.target.id !== "addressForm") return;
+
+    event.preventDefault();
+    saveAddressFromForm(event.target);
+  });
+
+  checkoutPage.addEventListener("input", (event) => {
+    if (!event.target.closest("#checkoutForm")) return;
+    const form = document.getElementById("checkoutForm");
+    if (!form) return;
+
+    const data = new FormData(form);
+    checkoutDraft = {
+      fullName: String(data.get("fullName") || "").trim(),
+      phone: String(data.get("phone") || "").trim(),
+      address: String(data.get("address") || "").trim(),
+      city: String(data.get("city") || "").trim(),
+      pin: String(data.get("pin") || "").trim(),
+      note: String(data.get("note") || "").trim(),
+    };
+  });
+
+  checkoutPage.addEventListener("submit", (event) => {
+    if (event.target.id !== "checkoutForm") return;
+
+    event.preventDefault();
+    if (checkoutBusy || !API_CONFIGURED) return;
+
+    const data = new FormData(event.target);
+    checkoutDraft = {
+      fullName: String(data.get("fullName") || "").trim(),
+      phone: String(data.get("phone") || "").trim(),
+      address: String(data.get("address") || "").trim(),
+      city: String(data.get("city") || "").trim(),
+      pin: String(data.get("pin") || "").trim(),
+      note: String(data.get("note") || "").trim(),
+    };
+
+    startCheckout(checkoutDraft);
+  });
+
+  checkoutPage.addEventListener("click", (event) => {
+    if (!event.target.closest("#checkoutSignIn")) return;
+
+    returnToCheckoutAfterAuth = true;
+    goToHash("#account");
+  });
+
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest("[data-nav-dropdown]")) closeNavMenu();
+    if (!event.target.closest("[data-dropdown]")) closeDropdowns();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closeNavMenu();
+      closeDropdowns();
+      closeSearch();
+      closeCartDrawer();
+      closePolicy();
+    }
+  });
+
+  window.addEventListener("hashchange", handleRoute);
+  window.addEventListener("popstate", handleRoute);
+
+  // Remove credentials left behind by the pre-Firebase demo. Firebase manages the real session.
+  try {
+    localStorage.removeItem("craftopia-account-v1");
+    localStorage.removeItem("craftopia-session-v1");
+  } catch {
+    // Ignore storage failures.
+  }
+
+  cart = loadCart();
+  cartNote = loadCartNote();
+
+  updateCartBadge();
+  updateProfileLink();
+
+  onAuthStateChanged(auth, (user) => {
+    currentUser = user;
+    authReady = true;
+    authBusy = false;
+    authError = "";
+    accountDataError = "";
+    checkoutDraft = null;
+    checkoutSuccess = null;
+    checkoutError = "";
+    checkoutBusy = false;
+    accountOrders = [];
+    ordersError = "";
+    ordersLoading = false;
+    updateProfileLink();
+
+    if (user) {
+      addresses = [];
+      syncUserProfile(user);
+      if (catalogState === "ready") {
+        syncCartForUser(user);
+      } else if (catalogState === "loading") {
+        cartSyncPending = true;
+      }
+      loadAddressesFromFirestore(user.uid);
+    } else {
+      cartSyncPending = false;
+      clearTimeout(cartWriteTimer);
+      addresses = [];
+      cart = loadCart();
+      cartNote = loadCartNote();
+      updateCartBadge();
+      if (!cartPage.hidden) renderCart();
+      if (!checkoutPage.hidden) renderCheckout();
+    }
+
+    if (user && returnToCheckoutAfterAuth) {
+      returnToCheckoutAfterAuth = false;
+      goToHash("#checkout");
+      return;
+    }
+
+    if (location.hash === "#account") showAccount();
+    else if (location.hash === "#checkout" && !checkoutPage.hidden) renderCheckout();
+  });
+
+  handleRoute();
+  loadCatalogFromFirestore();
+  if (API_CONFIGURED) checkWorkerHealth();
+})();

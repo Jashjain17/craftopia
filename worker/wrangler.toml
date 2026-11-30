@@ -1,0 +1,32 @@
+name = "craftopia-api"
+main = "src/index.js"
+compatibility_date = "2026-10-28"
+
+[triggers]
+# Runs the stock sweep every minute. The sweep only touches orders whose
+# 15-minute hold has lapsed, so a short interval just keeps latency low.
+crons = ["* * * * *"]
+
+[vars]
+FIREBASE_PROJECT_ID = "carftopia"
+ALLOWED_ORIGINS = "http://localhost:8123,http://127.0.0.1:8123"
+# This is public: Razorpay Checkout needs it in the browser.
+RAZORPAY_KEY_ID = "rzp_test_REPLACE_ME"
+
+# Firebase App Check (public values). Tokens are verified in the Worker against
+# Google's App Check JWKS. Flip APP_CHECK_ENABLED to "true" only after the web
+# app has a reCAPTCHA v3 site key in js/app-check-config.js and any local debug
+# token is registered — otherwise every checkout/order request fails closed.
+APP_CHECK_ENABLED = "false"
+APP_CHECK_APP_ID = "1:275727944452:web:e6945d8daf3bfa703f9e51"
+# Optional. Used to accept tokens whose `aud` is "projects/<project number>".
+# When omitted it is derived from APP_CHECK_APP_ID.
+# FIREBASE_PROJECT_NUMBER = "275727944452"
+
+[observability]
+enabled = true
+
+# Secrets — set with `wrangler secret put`, never commit them:
+#   FIREBASE_SERVICE_ACCOUNT_JSON
+#   RAZORPAY_KEY_SECRET
+#   RAZORPAY_WEBHOOK_SECRET

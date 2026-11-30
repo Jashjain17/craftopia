@@ -1,0 +1,12 @@
+node_modules/
+.wrangler/
+.dev.vars
+worker/.dev.vars
+*.service-account.json
+service-account*.json
+*-firebase-adminsdk-*.json
+firebase-adminsdk*.json
+.env
+.env.*
+.tmp-gh/
+.chrome-*/
