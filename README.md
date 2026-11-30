@@ -108,6 +108,19 @@ The top nav is **Browse** and **All Products ▾**. The All Products menu also c
 
 Both views support the Availability filter, Price filter, and all six sort options (Featured, Newest, A–Z, Z–A, price low/high). The product count updates as you filter. Magazines category/sub-category choices are reflected in the URL; other category choices are in memory, so a refresh returns to the unfiltered All Products view.
 
+### Mobile-first interface
+
+The storefront is designed phone-first and progressively enhanced for larger screens:
+
+- Compact **sticky header** with 44px search/bag/profile targets
+- **All Products** opens as a scrollable bottom sheet with a dimmed backdrop; the page behind is scroll-locked
+- **Full-screen search** with a pinned input and a bottom hint
+- Magazine sub-categories become a **horizontal swipe strip**
+- **2-column product grid** on phones, 3 columns on tablets, 4 on desktop; prices align at the bottom of each card
+- Product detail media runs **edge to edge** on phones, with quantity and buy actions below it
+- **Full-width bag drawer**, bottom-sheet policy dialogs, and two-column footer links with larger tap targets
+- Inputs use a 16px mobile font size to avoid iOS focus zoom
+
 ### Search
 
 The header search icon opens a modal search panel. Typing filters the catalogue live by product name, category, sub-category, or description. The top 10 matches show a thumbnail, category · sub-category, and ₹ price, and open the product directly. Enter opens the first match, Escape closes the panel, and choosing a result closes it.

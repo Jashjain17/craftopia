@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
   <title>Craftopia — Resin Art &amp; Supplies</title>
   <meta name="description" content="Craftopia is a small-batch shop for resin art, handmade pieces, and the supplies to make your own.">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -10,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.gstatic.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Playfair+Display:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261130">
+  <link rel="stylesheet" href="css/styles.css?v=20261201">
 </head>
 <body>
   <div class="announcement">Welcome to the beautiful world of Resin Art</div>
@@ -18,8 +19,8 @@
   <div class="dev-banner" id="workerBanner" role="status" hidden>
     <div class="dev-banner-inner">
       <p class="dev-banner-copy">
-        <strong>Checkout is in local preview.</strong>
-        The Cloudflare Worker isn’t running, so payment and order history are unavailable.
+        <strong>Checkout preview.</strong>
+        The Worker is offline, so payments are unavailable.
         Start it with <code>cd worker &amp;&amp; npm install &amp;&amp; npm run dev</code> and press Retry.
       </p>
       <div class="dev-banner-actions">
@@ -118,6 +119,7 @@
         </div>
       </div>
     </nav>
+    <div class="nav-scrim" id="navScrim" aria-hidden="true" hidden></div>
   </header>
 
   <main>
@@ -293,6 +295,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="js/app.js?v=20261130"></script>
+  <script type="module" src="js/app.js?v=20261201"></script>
 </body>
 </html>

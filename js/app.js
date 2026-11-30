@@ -266,6 +266,7 @@ if (APP_CHECK_CONFIGURED) {
   let ordersError = "";
   const dropdowns = Array.from(document.querySelectorAll("[data-dropdown]"));
   const navDropdown = document.querySelector("[data-nav-dropdown]");
+  const navScrim = document.getElementById("navScrim");
   const allProductsLink = document.getElementById("allProductsLink");
   const categoryButtons = Array.from(document.querySelectorAll("[data-category]"));
 
@@ -2684,11 +2685,15 @@ if (APP_CHECK_CONFIGURED) {
   function openNavMenu() {
     navDropdown.classList.add("is-open");
     allProductsLink.setAttribute("aria-expanded", "true");
+    if (navScrim) navScrim.hidden = false;
+    document.body.classList.add("nav-open");
   }
 
   function closeNavMenu() {
     navDropdown.classList.remove("is-open");
     allProductsLink.setAttribute("aria-expanded", "false");
+    if (navScrim) navScrim.hidden = true;
+    document.body.classList.remove("nav-open");
   }
 
   function applyView(view) {
@@ -2812,7 +2817,9 @@ if (APP_CHECK_CONFIGURED) {
   }
 
   if (searchClose) {
-    searchClose.addEventListener("click", () => closeSearch());
+    searchClose.addEventListener("click", (event) => {
+      closeSearch({ restoreFocus: event.detail === 0 });
+    });
   }
 
   if (searchOverlay) {
