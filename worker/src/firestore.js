@@ -153,8 +153,26 @@ export class FirestoreRest {
     return decodeDocument(body);
   }
 
-  async queryCollection(collectionId, field, value, limit = 50, options = {}) {
-    const { op = "EQUAL", transaction } = options;
+  async listCollection(collectionId, limit = 1000) {
+    const request = {
+      structuredQuery: {
+        from: [{ collectionId }],
+        limit,
+      },
+    };
+    const body = await this.request(`${this.base}:runQuery`, {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+
+    if (!Array.isArray(body)) return [];
+    return body
+      .map((entry) => entry.document)
+      .filter(Boolean)
+      .map(decodeDocument);
+  }
+
+  async queryCollection(collectionId, field, value, limit = 50, options = {}) {    const { op = "EQUAL", transaction } = options;
     const request = {
       structuredQuery: {
         from: [{ collectionId }],

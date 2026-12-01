@@ -19,7 +19,7 @@ Then open **<http://localhost:8123>** — use `localhost`, not `127.0.0.1`, beca
 | --- | --- |
 | `index.html` | Page shell: announcement bar, header, nav, collection section, footer |
 | `css/styles.css` | All styling and responsive rules |
-| `js/products.js` | Seed source for the Firestore catalogue (17 individual pieces/supplies + 4 gallery magazine products) |
+| `js/products.js` | Seed source for the Firestore catalogue (4 real made-to-order magazine products, each with a sample gallery) |
 | `js/app.js` | Storefront, cart, auth, account dashboard, checkout, Orders tab, routing |
 | `js/firebase-config.js` | Public Firebase client config (safe for the browser; no Admin/secret keys) |
 | `js/app-check-config.js` | Public App Check reCAPTCHA v3 site key (+ optional local debug token) |
@@ -36,30 +36,34 @@ Open [`js/products.js`](js/products.js) and copy an existing object:
 
 ```js
 {
-  id: "unique-kebab-case-id",
-  name: "Product name",
-  price: 349,
-  category: "Keychain",
-  addedAt: "2026-10-26",
-  soldOut: false,
-  stock: 10,
-  art: "keychain",
-  palette: ["#e3eef4", "#b7d3e0", "#6f9cb5", "#f3f9fc"],
+  id: "mothers-day-magazine",
+  name: "Mother's Day Magazine",
+  price: 449,
+  category: "Magazines",
+  subCategory: "Mother's Day Magazine",
+  subSlug: "mothers-day",
+  addedAt: "2026-11-30",
+  madeToOrder: true,
+  image: "assets/magazines/mothers-day/edition-1.jpg",
+  images: ["assets/magazines/mothers-day/edition-1.jpg"],
+  description: "Long copy shown on the product page.",
+  art: "magazine",
+  palette: ["#f7e8e2", "#e7c3bb", "#b97b6d", "#fdf4f0"],
 }
 ```
 
-- `category` must match a category-menu label exactly (`Magazines`, `Tilak thali`, `Shubh labh`, `Wallet card`, `Hanging`, `Magazine Holder`, `Nameplate`, `Religious frames`, `Keychain`, `Glass sipper`) for the product to appear under that category.
+- `category` must match a category-menu label exactly; the current menu contains **Magazines** and its four sub-categories.
 - `addedAt` controls ordering — later dates appear first on **Browse**.
 - `soldOut: true` shows the "Sold out" badge.
-- `stock` is the number of units available. Checkout decrements it atomically and refuses any order that would take it below zero. **A missing `stock` field is treated as 0 (sold out)**, never as unlimited stock, so add one to every product.
+- `stock` is the number of units available. Checkout decrements it atomically and refuses any order that would take it below zero. **A missing `stock` field is treated as 0 (sold out)**, never as unlimited stock, so add one to every stocked product.
 - `madeToOrder: true` skips stock entirely: the product is never sold out, never decremented, and never blocked by the 15-minute hold. Ignore `stock` for these.
 - `image` (optional) is a relative cover path such as `assets/magazines/mothers-day/edition-1.jpg`; `images` (optional) is the full gallery array and its first item is the cover. `description` (optional) is the long copy shown on the product page. `subCategory` / `subSlug` (optional) power the Magazines filters and `?sub=` URLs.
 - `art` picks a line icon: `thali`, `hanging`, `card`, `magazine`, `nameplate`, `frame`, `keychain`, `sipper`, `wick`, `jar`, `box`, `mold`, `pigment`, `flakes`, `cups`, `art`.
 - `palette` is the four-colour resin-pour background of the card (also the fallback when there is no `image`).
 
-The catalogue contains the demo pieces, the original supply demos, and 4 made-to-order magazine products — 21 products in total.
+The catalogue contains only the **4 made-to-order magazine products** — one per folder under `Website/`.
 
-Product images are drawn with CSS gradients and line icons except for magazines, which use the sample photos under `assets/magazines/` in a multi-image gallery.
+Magazine products use the sample photos under `assets/magazines/` in a multi-image gallery.
 
 **Firestore catalogue:** the storefront reads `products` from Firestore; `js/products.js` is the seed source and is not a runtime fallback. The checkout Worker always reads Firestore, so seed products before testing checkout. See the Worker section below.
 
@@ -277,7 +281,7 @@ The checked-in Razorpay key is a **test-mode** key (`rzp_test_…`). To accept r
 
 ### Seed the catalogue (one-time, writes to Firestore)
 
-The checkout Worker reads `products` from Firestore. Seed the demo catalogue with the service account:
+The checkout Worker reads `products` from Firestore. Seed the 4-product catalogue with the service account:
 
 ```bash
 cd /home/jash/resin_art/worker
@@ -298,7 +302,7 @@ Alternatively set `FIREBASE_SERVICE_ACCOUNT_JSON` in the environment. This is no
 - **Provider failure** — if the Razorpay order cannot be created, the hold is released immediately and the order becomes `payment_failed`.
 - **Late capture** — if a payment is captured after the hold expired, the order is still marked paid and `stockConflict: true` is recorded for manual reconciliation.
 
-The demo catalogue includes stock values; `wicks-pack-10` is seeded with 0 stock to exercise the sold-out path. The 4 magazine products are made-to-order and seed with no stock field.
+The catalogue contains four made-to-order magazines, all seeded with no stock field. The seed removes any non-magazine or legacy demo product documents from Firestore.
 
 `wrangler dev` only runs scheduled handlers with `--test-scheduled`. Trigger the sweep locally with:
 

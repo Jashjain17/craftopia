@@ -2593,7 +2593,10 @@ if (APP_CHECK_CONFIGURED) {
       await openRazorpayCheckout(data, draft);
     } catch (error) {
       checkoutBusy = false;
-      checkoutError = error.message || "Couldn't start checkout.";
+      const message = error?.message || "Couldn't start checkout.";
+      const code = error?.code ? ` (${error.code})` : "";
+      const status = error?.status ? ` · HTTP ${error.status}` : "";
+      checkoutError = `${message}${code}${status}`;
       renderCheckout();
     }
   }

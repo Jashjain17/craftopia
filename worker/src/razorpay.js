@@ -44,8 +44,39 @@ export async function createRazorpayOrder(env, { amountPaise, receipt, notes }, 
     data = null;
   }
 
-  if (!response.ok || !data?.id || Number(data.amount) !== amountPaise) {
-    throw new ApiError(502, "payment_provider_error", "Could not create the payment order.");
+  if (!response.ok) {
+    const providerError = data?.error || {};
+    const detail = [providerError.description, providerError.reason, providerError.code]
+      .filter((value) => typeof value === "string" && value.length > 0)
+      .join(" — ");
+    console.error(
+      JSON.stringify({
+        level: "error",
+        message: "Razorpay order creation failed",
+        status: response.status,
+        code: providerError.code || "",
+        description: providerError.description || "",
+      })
+    );
+    throw new ApiError(
+      502,
+      "payment_provider_error",
+      detail
+        ? `Razorpay: ${detail}`
+        : `Razorpay order creation failed (HTTP ${response.status}).`
+    );
+  }
+
+  if (!data?.id) {
+    throw new ApiError(502, "payment_provider_error", "Razorpay did not return an order id.");
+  }
+
+  if (Number(data.amount) !== amountPaise) {
+    throw new ApiError(
+      502,
+      "payment_amount_mismatch",
+      `Razorpay returned amount ${data.amount} but expected ${amountPaise}.`
+    );
   }
 
   return data;

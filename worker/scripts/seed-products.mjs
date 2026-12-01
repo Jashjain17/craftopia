@@ -32,20 +32,22 @@ async function main() {
   const accessToken = await getGoogleAccessToken(env);
   const db = new FirestoreRest({ projectId, accessToken });
 
+  const existingProducts = await db.listCollection("products");
+  const existingById = new Map(existingProducts.map((product) => [product.id, product]));
+  const keepIds = new Set(PRODUCTS.map((product) => product.id));
+  const deleteIds = new Set();
+
   // The old catalogue created one product per sample image. Read those legacy
-  // edition documents first so their sales counts survive consolidation, then
-  // delete them after the four magazine products have been written.
+  // edition documents so their sales counts survive consolidation.
   const legacySales = new Map();
-  const legacyIds = [];
   for (const group of MAGAZINE_GROUPS) {
     const newId = `${group.slug}-magazine`;
     let sales = 0;
-    for (let index = 1; index <= group.images.length; index += 1) {
-      const legacyId = `${group.slug}-magazine-edition-${index}`;
-      const legacy = await db.getDocument(`products/${legacyId}`).catch(() => null);
-      if (!legacy) continue;
-      sales += Number.isInteger(legacy.salesCount) ? legacy.salesCount : 0;
-      legacyIds.push(legacyId);
+    for (const product of existingProducts) {
+      if (product.id.startsWith(`${group.slug}-magazine-edition-`)) {
+        sales += Number.isInteger(product.salesCount) ? product.salesCount : 0;
+        deleteIds.add(product.id);
+      }
     }
     legacySales.set(newId, sales);
   }
@@ -92,7 +94,7 @@ async function main() {
     // Never reset best-seller counts just because the catalogue was re-seeded:
     // keep the larger of what is already in Firestore, the seed value, and the
     // sales carried over from the legacy per-edition magazine products.
-    const existing = await db.getDocument(`products/${product.id}`).catch(() => null);
+    const existing = existingById.get(product.id);
     const existingSales = Number.isInteger(existing?.salesCount) ? existing.salesCount : 0;
     const seedSales = Number.isInteger(product.salesCount) ? product.salesCount : 0;
     const carriedSales = legacySales.get(product.id) || 0;
@@ -106,15 +108,22 @@ async function main() {
     );
   }
 
+  // The shop sells only the four magazines. Delete every other product
+  // document, including the old demo pieces and any stale magazine editions.
+  for (const product of existingProducts) {
+    if (!keepIds.has(product.id)) deleteIds.add(product.id);
+  }
+
   let removed = 0;
-  for (const legacyId of legacyIds) {
-    await db.deleteDocument(`products/${legacyId}`);
+  for (const id of deleteIds) {
+    if (keepIds.has(id)) continue;
+    await db.deleteDocument(`products/${id}`);
     removed += 1;
-    console.log(`Removed legacy products/${legacyId}`);
+    console.log(`Removed products/${id}`);
   }
 
   console.log(`Done: ${PRODUCTS.length} current products in Firestore (${projectId}).`);
-  console.log(`Removed ${removed} legacy magazine edition document${removed === 1 ? "" : "s"}.`);
+  console.log(`Removed ${removed} legacy/demo product document${removed === 1 ? "" : "s"}.`);
 }
 
 main().catch((error) => {
