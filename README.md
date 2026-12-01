@@ -19,14 +19,14 @@ Then open **<http://localhost:8123>** — use `localhost`, not `127.0.0.1`, beca
 | --- | --- |
 | `index.html` | Page shell: announcement bar, header, nav, collection section, footer |
 | `css/styles.css` | All styling and responsive rules |
-| `js/products.js` | Seed source for the Firestore catalogue (custom pieces, supplies, and the 44 magazine editions) |
+| `js/products.js` | Seed source for the Firestore catalogue (17 individual pieces/supplies + 4 gallery magazine products) |
 | `js/app.js` | Storefront, cart, auth, account dashboard, checkout, Orders tab, routing |
 | `js/firebase-config.js` | Public Firebase client config (safe for the browser; no Admin/secret keys) |
 | `js/app-check-config.js` | Public App Check reCAPTCHA v3 site key (+ optional local debug token) |
 | `js/api-config.js` | Worker API base URL (`http://localhost:8787` on localhost/127.0.0.1, deployed Worker in production) |
 | `worker/` | Cloudflare Worker: Razorpay checkout, atomic stock transactions, webhooks, order reads, Firestore REST, cron stock sweep |
 | `firestore.rules` | Security rules for products, profiles, addresses, cart, and orders |
-| `assets/magazines/` | 44 magazine page photos (clean slug paths) used by the magazine products |
+| `assets/magazines/` | 44 magazine sample photos grouped into 4 gallery products |
 | `Website/` | Original magazine page folders supplied by the shop (untouched source) |
 | `assets/favicon.svg` | Colour-dot favicon |
 
@@ -53,32 +53,34 @@ Open [`js/products.js`](js/products.js) and copy an existing object:
 - `soldOut: true` shows the "Sold out" badge.
 - `stock` is the number of units available. Checkout decrements it atomically and refuses any order that would take it below zero. **A missing `stock` field is treated as 0 (sold out)**, never as unlimited stock, so add one to every product.
 - `madeToOrder: true` skips stock entirely: the product is never sold out, never decremented, and never blocked by the 15-minute hold. Ignore `stock` for these.
-- `image` (optional) is a relative photo path such as `assets/magazines/mothers-day/edition-1.jpg`; `description` (optional) is the long copy shown on the product page. `subCategory` / `subSlug` (optional) power the Magazines filters and `?sub=` URLs.
+- `image` (optional) is a relative cover path such as `assets/magazines/mothers-day/edition-1.jpg`; `images` (optional) is the full gallery array and its first item is the cover. `description` (optional) is the long copy shown on the product page. `subCategory` / `subSlug` (optional) power the Magazines filters and `?sub=` URLs.
 - `art` picks a line icon: `thali`, `hanging`, `card`, `magazine`, `nameplate`, `frame`, `keychain`, `sipper`, `wick`, `jar`, `box`, `mold`, `pigment`, `flakes`, `cups`, `art`.
 - `palette` is the four-colour resin-pour background of the card (also the fallback when there is no `image`).
 
-The catalogue contains the demo pieces, the original supply demos, and 44 made-to-order magazine editions.
+The catalogue contains the demo pieces, the original supply demos, and 4 made-to-order magazine products — 21 products in total.
 
-Product images are drawn with CSS gradients and line icons except for magazines, which use the page photos under `assets/magazines/`.
+Product images are drawn with CSS gradients and line icons except for magazines, which use the sample photos under `assets/magazines/` in a multi-image gallery.
 
 **Firestore catalogue:** the storefront reads `products` from Firestore; `js/products.js` is the seed source and is not a runtime fallback. The checkout Worker always reads Firestore, so seed products before testing checkout. See the Worker section below.
 
 ### Magazines (made to order)
 
-The `Website/` folder holds four sets of page images. Each image is imported as its own product under the **Magazines** category:
+The `Website/` folder holds four sets of sample page images. **Each folder is one product**, and every photo inside it is a gallery sample of that product:
 
-| Sub-category | Slug | Editions | Price |
+| Product | Slug | Sample images | Price |
 | --- | --- | --- | --- |
-| Mother's Day Magazine | `mothers-day` | 8 | ₹449 |
-| Anniversary Magazine | `anniversary` | 16 | ₹669 |
-| Birthday Magazine | `birthday` | 8 | ₹449 |
-| Valentine's Love Magazine | `valentines-love` | 12 | ₹559 |
+| Mother's Day Magazine | `mothers-day-magazine` | 8 | ₹449 |
+| Anniversary Magazine | `anniversary-magazine` | 16 | ₹669 |
+| Birthday Magazine | `birthday-magazine` | 8 | ₹449 |
+| Valentine's Love Magazine | `valentines-love-magazine` | 12 | ₹559 |
 
 - Images are copied to `assets/magazines/<slug>/edition-<n>.jpg` so the paths are URL-safe and the extension matches the bytes (the originals in `Website/` are JPEG data with a `.PNG` name). The originals are left untouched.
-- Products are generated in [`js/products.js`](js/products.js) from `MAGAZINE_GROUPS`; change a group's `editions` count, price, or description there, then re-seed.
+- Products are generated in [`js/products.js`](js/products.js) from `MAGAZINE_GROUPS`; each group stores an `images` array. The first image is the card cover; the product page shows the rest as clickable thumbnails with previous/next arrows.
+- Change a group's image list, price, or description there, then re-seed.
 - Every magazine is `madeToOrder: true`: no stock field, never sold out, never decremented, and no 15-minute hold.
-- Shareable URLs: `?category=magazines`, `?category=magazines&sub=<slug>`, and `?product=<product-id>`.
-- The product page shows the page image, `Magazines · <sub-category>`, the price in ₹, quantity, Add to cart, Buy it now, the full description with a "How to customise" callout, and a Share button that copies the product URL and shows a "Link copied!" toast.
+- Shareable URLs: `?category=magazines`, `?category=magazines&sub=<slug>`, and `?product=<product-id>` (e.g. `?product=mothers-day-magazine`).
+- The product page shows the gallery, `Magazines · <sub-category>`, the price in ₹, quantity, Add to cart, Buy it now, the full description with a "How to customise" callout, and a Share button that copies the product URL and shows a "Link copied!" toast.
+- The seed script removes the legacy `*-magazine-edition-*` documents (one per sample image) and carries their `salesCount` forward to the consolidated product.
 - The magazine products live in the same `products` collection; the Worker treats them as made-to-order automatically.
 
 ### Checkout & Orders
@@ -131,9 +133,10 @@ Refund policy, Shipping, Privacy policy, Terms of service, Legal notice, and Con
 
 ### Product detail
 
-Clicking any product card opens an in-page detail view at `?product=<id>` (for example `?product=mothers-day-magazine-edition-1`), so a product can be linked to or refreshed directly. The legacy `#product/<id>` form also works. It includes:
+Clicking any product card opens an in-page detail view at `?product=<id>` (for example `?product=mothers-day-magazine`), so a product can be linked to or refreshed directly. The legacy `#product/<id>` form also works. It includes:
 
 - Large product image (magazines) or generated artwork, category label, title, and price in ₹
+- A gallery for multi-image products: clickable thumbnails plus previous/next arrows and an image counter
 - A working quantity stepper
 - Add to cart (adds the chosen quantity and immediately opens the slide-out bag drawer) and Buy it now (adds the quantity and goes straight to the checkout view)
 - The full description, with a "How to customise" callout for made-to-order pieces
@@ -295,7 +298,7 @@ Alternatively set `FIREBASE_SERVICE_ACCOUNT_JSON` in the environment. This is no
 - **Provider failure** — if the Razorpay order cannot be created, the hold is released immediately and the order becomes `payment_failed`.
 - **Late capture** — if a payment is captured after the hold expired, the order is still marked paid and `stockConflict: true` is recorded for manual reconciliation.
 
-The demo catalogue includes stock values; `wicks-pack-10` is seeded with 0 stock to exercise the sold-out path. The 44 magazines are made-to-order and seed with no stock field.
+The demo catalogue includes stock values; `wicks-pack-10` is seeded with 0 stock to exercise the sold-out path. The 4 magazine products are made-to-order and seed with no stock field.
 
 `wrangler dev` only runs scheduled handlers with `--test-scheduled`. Trigger the sweep locally with:
 
@@ -368,7 +371,7 @@ No passwords are stored (Google handles authentication), and card details must n
 ```
 products/{productId}
   name, pricePaise, category, subCategory, subSlug, addedAt, soldOut, stock,
-  madeToOrder, salesCount, description, image, art, palette, active
+  madeToOrder, salesCount, description, image, images, art, palette, active
 
 users/{uid}
   email, displayName, photoURL, createdAt, updatedAt
@@ -394,7 +397,7 @@ orderEvents/{eventHash}   // Worker-only idempotency records
 - Order item names/prices are snapshots taken by the Worker at order creation; `madeToOrder` is snapshotted too so a release never restocks it.
 - `stock` is decremented inside the same transaction that creates the order. `stockReleaseAt` is the 15-minute deadline; the sweep clears it to `null` as it releases the hold, so an index-free range query on it never re-visits released orders. A made-to-order-only order has no `stockReleaseAt` field. `stockConflict` is set when a payment is captured after the hold was released.
 - `subCategory` / `subSlug` drive the Magazines filters and `?sub=` URLs; `image` is a relative path under `assets/`, and `description` is shown on the product page.
-- `salesCount` is the number of paid units. Each paid order increments it inside the payment transaction (once per event key, never for a duplicate/verify+webhook pair), and the seed keeps the larger of the stored and seed values so re-seeding never resets best-sellers. Edit it manually in Firestore to feature a product.
+- `salesCount` is the number of paid units. Each paid order increments it inside the payment transaction (once per event key, never for a duplicate/verify+webhook pair), and the seed keeps the larger of the stored, seed, and carried-over legacy magazine values so re-seeding never resets best-sellers. Edit it manually in Firestore to feature a product.
 - Never store card numbers, CVV, or payment secrets. Razorpay handles card data; only payment IDs/status are stored.
 
 ### Firestore rules

@@ -243,6 +243,7 @@ if (APP_CHECK_CONFIGURED) {
   let featuredRanks = null;
   let featuredSeed = null;
   let currentProduct = null;
+  let galleryIndex = 0;
   let cart = [];
   let cartNote = "";
   let currentUser = null;
@@ -342,9 +343,47 @@ if (APP_CHECK_CONFIGURED) {
     const [p1, p2, p3, p4] = product.palette;
     const icon = ICONS[product.art] || ICONS.art;
     const unavailable = product.soldOut;
-    const media = product.image
-      ? `<img class="product-detail-photo" src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" decoding="async">`
+    const images =
+      Array.isArray(product.images) && product.images.length
+        ? product.images
+        : product.image
+          ? [product.image]
+          : [];
+    const hasPhoto = images.length > 0;
+    const hasGallery = images.length > 1;
+    const mainImage = hasPhoto
+      ? `<img class="product-detail-photo"${hasGallery ? ' id="galleryMainImage"' : ""} src="${escapeHtml(images[0])}" alt="${escapeHtml(product.name)}" decoding="async">`
       : `<div class="product-art product-art--large">${icon}</div>`;
+    const galleryControls = hasGallery
+      ? `
+        <button class="product-gallery-arrow product-gallery-arrow--prev" type="button" data-gallery-prev aria-label="Previous sample image" disabled>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+        </button>
+        <button class="product-gallery-arrow product-gallery-arrow--next" type="button" data-gallery-next aria-label="Next sample image">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+        </button>
+        <span class="product-gallery-count" id="galleryCount" aria-live="polite">1 / ${images.length}</span>`
+      : "";
+    const thumbnails = hasGallery
+      ? `<div class="product-gallery-thumbs" role="group" aria-label="Sample images of ${escapeHtml(product.name)}">
+          ${images
+            .map(
+              (image, index) => `
+                <button class="product-gallery-thumb${index === 0 ? " is-active" : ""}" type="button" data-gallery-index="${index}" aria-label="View sample image ${index + 1} of ${images.length}"${index === 0 ? ' aria-current="true"' : ""}>
+                  <img src="${escapeHtml(image)}" alt="" loading="lazy" decoding="async">
+                </button>
+              `
+            )
+            .join("")}
+        </div>`
+      : "";
+    const media = `
+      <div class="product-detail-media${hasPhoto ? " product-detail-media--photo" : ""}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};">
+        ${mainImage}
+        ${galleryControls}
+        ${unavailable ? '<span class="product-badge">Sold out</span>' : ""}
+      </div>`;
+    const gallery = hasGallery ? `<div class="product-gallery">${media}${thumbnails}</div>` : media;
     const categoryLabel = product.subCategory
       ? `${product.category} · ${product.subCategory}`
       : "Craftopia";
@@ -353,10 +392,7 @@ if (APP_CHECK_CONFIGURED) {
       : "Shipping calculated at checkout.";
 
     return `
-      <div class="product-detail-media${product.image ? " product-detail-media--photo" : ""}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};">
-        ${media}
-        ${unavailable ? '<span class="product-badge">Sold out</span>' : ""}
-      </div>
+      ${gallery}
 
       <div class="product-detail-info">
         <p class="detail-vendor">${escapeHtml(categoryLabel)}</p>
@@ -407,6 +443,49 @@ if (APP_CHECK_CONFIGURED) {
         </button>
       </div>
     `;
+  }
+
+  function productGalleryImages() {
+    if (!currentProduct) return [];
+    if (Array.isArray(currentProduct.images) && currentProduct.images.length) {
+      return currentProduct.images;
+    }
+    return currentProduct.image ? [currentProduct.image] : [];
+  }
+
+  function setGalleryIndex(index) {
+    const images = productGalleryImages();
+    if (images.length < 2) return;
+
+    galleryIndex = Math.min(images.length - 1, Math.max(0, Number(index) || 0));
+
+    const main = document.getElementById("galleryMainImage");
+    if (main) {
+      main.src = images[galleryIndex];
+      main.alt = `${currentProduct.name} — sample ${galleryIndex + 1} of ${images.length}`;
+    }
+
+    const count = document.getElementById("galleryCount");
+    if (count) count.textContent = `${galleryIndex + 1} / ${images.length}`;
+
+    const thumbs = Array.from(productDetail.querySelectorAll("[data-gallery-index]"));
+    let activeThumb = null;
+    thumbs.forEach((thumb) => {
+      const active = Number(thumb.dataset.galleryIndex) === galleryIndex;
+      thumb.classList.toggle("is-active", active);
+      if (active) {
+        activeThumb = thumb;
+        thumb.setAttribute("aria-current", "true");
+      } else {
+        thumb.removeAttribute("aria-current");
+      }
+    });
+
+    const prev = productDetail.querySelector("[data-gallery-prev]");
+    const next = productDetail.querySelector("[data-gallery-next]");
+    if (prev) prev.disabled = galleryIndex === 0;
+    if (next) next.disabled = galleryIndex === images.length - 1;
+    if (activeThumb) activeThumb.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   // ---------- filtering / sorting ----------
@@ -663,6 +742,11 @@ if (APP_CHECK_CONFIGURED) {
 
           const madeToOrder = data.madeToOrder === true;
           const stock = Number.isInteger(data.stock) && data.stock >= 0 ? data.stock : 0;
+          const images = Array.isArray(data.images)
+            ? data.images.map(String).filter((image) => image.length > 0)
+            : [];
+          const image = images[0] || String(data.image || "");
+          if (!images.length && image) images.push(image);
 
           return {
             id: entry.id,
@@ -677,7 +761,8 @@ if (APP_CHECK_CONFIGURED) {
             madeToOrder,
             salesCount: Number.isInteger(data.salesCount) && data.salesCount > 0 ? data.salesCount : 0,
             description: String(data.description || ""),
-            image: String(data.image || ""),
+            image,
+            images,
             art: String(data.art || "art"),
             palette:
               Array.isArray(data.palette) && data.palette.length === 4
@@ -743,6 +828,7 @@ if (APP_CHECK_CONFIGURED) {
     closeCartDrawer({ restoreFocus: false });
     setActiveNav(null);
     state.quantity = 1;
+    galleryIndex = 0;
     currentProduct = product;
     collectionSection.hidden = true;
     cartPage.hidden = true;
@@ -2951,6 +3037,22 @@ if (APP_CHECK_CONFIGURED) {
   });
 
   productDetail.addEventListener("click", (event) => {
+    const galleryThumb = event.target.closest("[data-gallery-index]");
+    if (galleryThumb) {
+      setGalleryIndex(Number(galleryThumb.dataset.galleryIndex));
+      return;
+    }
+
+    if (event.target.closest("[data-gallery-prev]")) {
+      setGalleryIndex(galleryIndex - 1);
+      return;
+    }
+
+    if (event.target.closest("[data-gallery-next]")) {
+      setGalleryIndex(galleryIndex + 1);
+      return;
+    }
+
     const qtyButton = event.target.closest("[data-qty]");
 
     if (qtyButton) {
@@ -2972,6 +3074,13 @@ if (APP_CHECK_CONFIGURED) {
     }
 
     if (event.target.closest('[data-action="share"]')) shareProduct();
+  });
+
+  productDetail.addEventListener("keydown", (event) => {
+    if (!event.target.closest(".product-gallery")) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    setGalleryIndex(galleryIndex + (event.key === "ArrowRight" ? 1 : -1));
   });
 
   cartContent.addEventListener("click", (event) => {

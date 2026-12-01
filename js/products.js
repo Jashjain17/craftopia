@@ -21,21 +21,30 @@
 //   category / subCategory / subSlug  Magazines use category "Magazines" and a
 //                sub-category for the ?category=magazines&sub=<slug> routes.
 //   description  optional long copy shown on the product page.
-//   image        optional photo path, e.g. assets/magazines/... (relative URL).
+//   image        optional cover photo path, e.g. assets/magazines/... (relative URL).
+//   images       optional gallery image paths; the first image is the card cover.
 //   art       which line icon to draw (thali, hanging, card, magazine, nameplate,
 //             frame, keychain, sipper, wick, jar, box, mold, pigment, flakes, cups, art)
 //   palette   4 colours for the card's resin-pour background
 //
 // --- Magazines -------------------------------------------------------------
-// Each page image under Website/<folder>/ is one product. The images are copied
-// to assets/magazines/<slug>/edition-<n>.jpg so the paths are URL-safe and the
-// bytes match the .jpg extension (the originals are JPEG files named .PNG).
-const MAGAZINE_GROUPS = [
+// Each folder under Website/ is ONE made-to-order product. The page images are
+// copied to assets/magazines/<slug>/edition-<n>.jpg so the paths are URL-safe
+// and the bytes match the .jpg extension (the originals are JPEG files named
+// .PNG). The first image is the card cover; every image is a gallery sample.
+function magazineImages(slug, count) {
+  return Array.from(
+    { length: count },
+    (_, index) => `assets/magazines/${slug}/edition-${index + 1}.jpg`
+  );
+}
+
+export const MAGAZINE_GROUPS = [
   {
     slug: "mothers-day",
     label: "Mother's Day Magazine",
-    editions: 8,
     price: 449,
+    images: magazineImages("mothers-day", 8),
     palette: ["#f7e8e2", "#e7c3bb", "#b97b6d", "#fdf4f0"],
     description:
       "A heartfelt, lyrical way to say 'Happy Mother's Day.' Fully personalised and aesthetically designed with your photos, messages, and cherished memories. Printed in A4 size with 4 pages (8 sides) — because flowers fade and chocolates finish, but this keepsake magazine lasts forever. How to customise: After placing your order, share 54–60 photos with us on WhatsApp at 8474074978 and we will help bring your edition to life.",
@@ -43,8 +52,8 @@ const MAGAZINE_GROUPS = [
   {
     slug: "anniversary",
     label: "Anniversary Magazine",
-    editions: 16,
     price: 669,
+    images: magazineImages("anniversary", 16),
     palette: ["#f3e6e7", "#d9aeb4", "#8f5a63", "#fbf3f4"],
     description:
       "A thoughtful, romantic way to say 'Happy Anniversary' to your special person. Fully personalised and aesthetically crafted with your favourite photos, notes, and milestones. Printed in A4 size with 8 pages (16 sides) — because flowers fade and chocolates finish, but this keepsake magazine lasts forever. How to customise: After placing your order, share 54–60 photos, your anniversary date, and the couple's names on WhatsApp at 8474074978.",
@@ -52,8 +61,8 @@ const MAGAZINE_GROUPS = [
   {
     slug: "birthday",
     label: "Birthday Magazine",
-    editions: 8,
     price: 449,
+    images: magazineImages("birthday", 8),
     palette: ["#f6ead9", "#e8c9a1", "#c08a4b", "#fdf7ee"],
     description:
       "A creative, memorable way to say 'Happy Birthday' to someone special. Fully personalised and aesthetically styled with your photos, wishes, and favourite moments. Printed in A4 size with 4 pages (8 sides) — because flowers fade and chocolates finish, but this keepsake magazine lasts forever. How to customise: After placing your order, share 32–40 photos along with the birthdate, name, and custom text on WhatsApp at 8474074978.",
@@ -61,35 +70,31 @@ const MAGAZINE_GROUPS = [
   {
     slug: "valentines-love",
     label: "Valentine's Love Magazine",
-    editions: 12,
     price: 559,
+    images: magazineImages("valentines-love", 12),
     palette: ["#f9e4e7", "#eab6c1", "#b94a63", "#fdf3f5"],
     description:
       "A romantic, aesthetic way to tell someone 'You're my person.' Fully personalised with your favourite memories, love notes, and photos. Printed in A4 size with 6 pages (12 sides) — because flowers fade and chocolates finish, but this keepsake magazine lasts forever. Prepaid orders only. How to customise: After placing your order, share 47–55 photos, couple names, anniversary/special date, and custom text on WhatsApp at 8474074978.",
   },
 ];
 
-const MAGAZINE_PRODUCTS = MAGAZINE_GROUPS.flatMap((group) =>
-  Array.from({ length: group.editions }, (_, index) => {
-    const edition = index + 1;
-    return {
-      id: `${group.slug}-magazine-edition-${edition}`,
-      name: `${group.label} – Edition ${edition}`,
-      price: group.price,
-      category: "Magazines",
-      subCategory: group.label,
-      subSlug: group.slug,
-      addedAt: "2026-11-30",
-      soldOut: false,
-      salesCount: 0,
-      madeToOrder: true,
-      description: group.description,
-      image: `assets/magazines/${group.slug}/edition-${edition}.jpg`,
-      art: "magazine",
-      palette: group.palette,
-    };
-  })
-);
+const MAGAZINE_PRODUCTS = MAGAZINE_GROUPS.map((group) => ({
+  id: `${group.slug}-magazine`,
+  name: group.label,
+  price: group.price,
+  category: "Magazines",
+  subCategory: group.label,
+  subSlug: group.slug,
+  addedAt: "2026-11-30",
+  soldOut: false,
+  salesCount: 0,
+  madeToOrder: true,
+  description: group.description,
+  image: group.images[0],
+  images: group.images,
+  art: "magazine",
+  palette: group.palette,
+}));
 
 export const PRODUCTS = [
   // --- sample pieces for the current category menu (replace with real listings) ---
@@ -298,6 +303,6 @@ export const PRODUCTS = [
     art: "wick",
     palette: ["#f4e8d6", "#e5cba6", "#c59a61", "#faf3e8"],
   },
-  // --- magazines: 44 made-to-order editions from Website/ (see above) ---
+  // --- magazines: 4 made-to-order gallery products from Website/ (one per folder) ---
   ...MAGAZINE_PRODUCTS,
 ];
