@@ -88,7 +88,7 @@ export class FirestoreRest {
   async request(url, options = {}) {
     let response;
     try {
-      response = await this.fetchFn(url, {
+      response = await this.fetchFn.call(globalThis, url, {
         ...options,
         headers: {
           Authorization: `Bearer ${this.accessToken}`,
@@ -96,7 +96,22 @@ export class FirestoreRest {
           ...(options.headers || {}),
         },
       });
-    } catch {
+    } catch (error) {
+      let host = "";
+      try {
+        host = new URL(url).host;
+      } catch {
+        host = "";
+      }
+      console.error(
+        JSON.stringify({
+          level: "error",
+          message: "Firestore fetch failed",
+          host,
+          errorName: error?.name,
+          errorMessage: error?.message,
+        })
+      );
       throw new ApiError(503, "firestore_unavailable", "Could not reach Firestore. Try again.");
     }
 

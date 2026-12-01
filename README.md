@@ -23,7 +23,7 @@ Then open **<http://localhost:8123>** — use `localhost`, not `127.0.0.1`, beca
 | `js/app.js` | Storefront, cart, auth, account dashboard, checkout, Orders tab, routing |
 | `js/firebase-config.js` | Public Firebase client config (safe for the browser; no Admin/secret keys) |
 | `js/app-check-config.js` | Public App Check reCAPTCHA v3 site key (+ optional local debug token) |
-| `js/api-config.js` | Worker API base URL (`http://localhost:8787` by default) |
+| `js/api-config.js` | Worker API base URL (`http://localhost:8787` on localhost/127.0.0.1, deployed Worker in production) |
 | `worker/` | Cloudflare Worker: Razorpay checkout, atomic stock transactions, webhooks, order reads, Firestore REST, cron stock sweep |
 | `firestore.rules` | Security rules for products, profiles, addresses, cart, and orders |
 | `assets/magazines/` | 44 magazine page photos (clean slug paths) used by the magazine products |
@@ -239,7 +239,7 @@ cp .dev.vars.example .dev.vars
 npm run dev
 ```
 
-`wrangler dev` serves the Worker at `http://localhost:8787`, which matches [`js/api-config.js`](js/api-config.js). `ALLOWED_ORIGINS` in `wrangler.toml` already allows the local site at port 8123.
+`wrangler dev` serves the Worker at `http://localhost:8787`, which matches [`js/api-config.js`](js/api-config.js) on localhost/127.0.0.1. Production uses the deployed Worker. `ALLOWED_ORIGINS` in `wrangler.toml` allows the local site and the live domains:
 
 Set:
 - `RAZORPAY_KEY_ID` in [`worker/wrangler.toml`](worker/wrangler.toml) — replace `rzp_test_REPLACE_ME`; this value is public
@@ -259,6 +259,18 @@ npx wrangler deploy
 `wrangler deploy` also publishes the cron trigger from `wrangler.toml`, so the 15-minute stock sweep starts running as soon as the Worker is deployed.
 
 Then update `API_BASE_URL` in `js/api-config.js` to the deployed `workers.dev` URL, add the production origin to `ALLOWED_ORIGINS`, and add the Razorpay webhook URL `https://<worker>.<subdomain>.workers.dev/webhooks/razorpay` with events `payment.captured` and `payment.failed`. Razorpay cannot reach `localhost`, so webhook testing requires a deployed Worker or a public tunnel; the `/checkout/verify` path can confirm payments locally.
+
+### Current live deployment
+
+- Frontend: `https://thecraftopia.in` (Vercel) and `https://www.thecraftopia.in`
+- Worker: `https://craftopia-api.gangwaljash17.workers.dev`
+- Webhook URL: `https://craftopia-api.gangwaljash17.workers.dev/webhooks/razorpay`
+- Dashboard events: `payment.captured`, `payment.failed`
+- `ALLOWED_ORIGINS`: both live domains plus `http://localhost:8123` and `http://127.0.0.1:8123`
+
+The frontend switches API endpoints at runtime: localhost/127.0.0.1 uses `http://localhost:8787`, every other host uses the deployed Worker. The local-preview developer banner is suppressed off localhost; production visitors get a neutral "Checkout is temporarily unavailable" message with a retry button instead.
+
+The checked-in Razorpay key is a **test-mode** key (`rzp_test_…`). To accept real payments, replace `RAZORPAY_KEY_ID` in `wrangler.toml` and the `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` Worker secrets with live-mode values, and update the Razorpay webhook secret in the dashboard to match.
 
 ### Seed the catalogue (one-time, writes to Firestore)
 

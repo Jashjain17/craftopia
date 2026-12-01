@@ -26,7 +26,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app-check.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { APP_CHECK_SITE_KEY, APP_CHECK_DEBUG_TOKEN } from "./app-check-config.js";
-import { API_BASE_URL } from "./api-config.js";
+import { API_BASE_URL, IS_LOCAL_PREVIEW } from "./api-config.js?v=20261202";
 
 const firebaseApp = initializeApp(firebaseConfig);
 const auth = getAuth(firebaseApp);
@@ -2058,7 +2058,18 @@ if (APP_CHECK_CONFIGURED) {
           `
           : "";
 
+    const checkoutFlash = checkoutSuccess
+      ? `<div class="account-success" role="status">
+           <div class="account-success-copy">
+             <strong class="account-success-title">Payment confirmed</strong>
+             <span>Order #${escapeHtml(String(checkoutSuccess.orderId).slice(0, 8))}${Number.isFinite(checkoutSuccess.totalPaise) ? ` · ${formatPrice(checkoutSuccess.totalPaise / 100)}` : ""} is being prepared. It will appear below.</span>
+           </div>
+           <button class="account-success-close" type="button" data-action="dismiss-checkout-success" aria-label="Dismiss confirmation">×</button>
+         </div>`
+      : "";
+
     return `
+      ${checkoutFlash}
       <div class="account-card account-welcome">
         <div class="account-welcome-head">
           <div>
@@ -2166,6 +2177,7 @@ if (APP_CHECK_CONFIGURED) {
   // ---------- checkout ----------
 
   function showWorkerBanner() {
+    if (!IS_LOCAL_PREVIEW) return;
     if (!workerBanner || workerBannerDismissed) return;
     workerBanner.hidden = false;
   }
@@ -2356,7 +2368,9 @@ if (APP_CHECK_CONFIGURED) {
     const backendNote = !API_CONFIGURED
       ? '<p class="checkout-error" role="alert">The checkout backend is not configured yet. Set API_BASE_URL in js/api-config.js.</p>'
       : workerAvailable === false
-        ? '<div class="checkout-preview-note" role="status"><strong>Local preview — checkout is offline.</strong> Start the Worker with <code>cd worker &amp;&amp; npm install &amp;&amp; npm run dev</code>, then press <strong>Retry</strong> in the banner above.</div>'
+        ? IS_LOCAL_PREVIEW
+          ? '<div class="checkout-preview-note" role="status"><strong>Local preview — checkout is offline.</strong> Start the Worker with <code>cd worker &amp;&amp; npm install &amp;&amp; npm run dev</code>, then press <strong>Retry</strong> in the banner above.</div>'
+          : '<div class="checkout-preview-note checkout-preview-note--production" role="status"><span><strong>Checkout is temporarily unavailable.</strong> We couldn’t reach the payment service. Please try again in a moment.</span><button class="checkout-retry" type="button" data-action="retry-worker">Try again</button></div>'
         : "";
 
     checkoutContent.innerHTML = `
@@ -2525,7 +2539,7 @@ if (APP_CHECK_CONFIGURED) {
         ondismiss: () => {
           if (settled) return;
           checkoutBusy = false;
-          checkoutError = "Payment was not completed. Your cart is still saved.";
+          checkoutError = "Payment was not completed. Your cart is still saved — press Pay to try again.";
           renderCheckout();
         },
       },
@@ -2534,7 +2548,7 @@ if (APP_CHECK_CONFIGURED) {
     checkout.on("payment.failed", (response) => {
       settled = true;
       checkoutBusy = false;
-      checkoutError = response?.error?.description || "Payment failed. Please try again.";
+      checkoutError = `${response?.error?.description || "Payment failed."} Press Pay to try again.`;
       renderCheckout();
     });
 
@@ -2563,7 +2577,7 @@ if (APP_CHECK_CONFIGURED) {
       }
       if (result.status === "failed") {
         checkoutBusy = false;
-        checkoutError = "Payment failed. No payment was captured.";
+        checkoutError = "Payment failed. No payment was captured. Press Pay to try again.";
         renderCheckout();
         return;
       }
@@ -2587,7 +2601,7 @@ if (APP_CHECK_CONFIGURED) {
         }
         if (data?.order?.status === "failed" || data?.order?.status === "payment_failed") {
           checkoutBusy = false;
-          checkoutError = "Payment failed. No payment was captured.";
+          checkoutError = "Payment failed. No payment was captured. Press Pay to try again.";
           renderCheckout();
           return;
         }
@@ -2610,7 +2624,7 @@ if (APP_CHECK_CONFIGURED) {
     if (currentUser) await syncCartForUser(currentUser);
 
     checkoutBusy = false;
-    checkoutError = "Payment is still being confirmed. Check the Orders tab in a moment.";
+    checkoutError = "Payment is still being confirmed. Check the Orders tab in a moment — if money was deducted, the webhook will reconcile it.";
     renderCheckout();
   }
 
@@ -2635,7 +2649,7 @@ if (APP_CHECK_CONFIGURED) {
     }
 
     updateCartBadge();
-    if (!checkoutPage.hidden) renderCheckout();
+    goToHash("#account");
   }
 
   function viewFromHash() {
@@ -3012,6 +3026,12 @@ if (APP_CHECK_CONFIGURED) {
   });
 
   accountPage.addEventListener("click", (event) => {
+    if (event.target.closest('[data-action="dismiss-checkout-success"]')) {
+      checkoutSuccess = null;
+      renderAccountContent();
+      return;
+    }
+
     const tabButton = event.target.closest("[data-account-tab]");
 
     if (tabButton) {
@@ -3109,6 +3129,11 @@ if (APP_CHECK_CONFIGURED) {
   });
 
   checkoutPage.addEventListener("click", (event) => {
+    if (event.target.closest('[data-action="retry-worker"]')) {
+      checkWorkerHealth();
+      return;
+    }
+
     if (!event.target.closest("#checkoutSignIn")) return;
 
     returnToCheckoutAfterAuth = true;

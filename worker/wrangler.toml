@@ -9,9 +9,9 @@ crons = ["* * * * *"]
 
 [vars]
 FIREBASE_PROJECT_ID = "carftopia"
-ALLOWED_ORIGINS = "http://localhost:8123,http://127.0.0.1:8123"
+ALLOWED_ORIGINS = "http://localhost:8123,http://127.0.0.1:8123,https://thecraftopia.in,https://www.thecraftopia.in"
 # This is public: Razorpay Checkout needs it in the browser.
-RAZORPAY_KEY_ID = "rzp_test_REPLACE_ME"
+RAZORPAY_KEY_ID = "rzp_test_U6pYZ9uRArpNZL"
 
 # Firebase App Check (public values). Tokens are verified in the Worker against
 # Google's App Check JWKS. Flip APP_CHECK_ENABLED to "true" only after the web

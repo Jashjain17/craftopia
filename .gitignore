@@ -10,3 +10,5 @@ firebase-adminsdk*.json
 .env.*
 .tmp-gh/
 .chrome-*/
+
+.razorpay-webhook-secret.txt
