@@ -108,9 +108,15 @@ async function main() {
     );
   }
 
-  // The shop sells only the four magazines. Delete every other product
-  // document, including the old demo pieces and any stale magazine editions.
+  // The shop's built-in catalogue is the four magazines. Preserve products the
+  // admin dashboard created, and remove only legacy/demo documents.
+  let preservedAdminProducts = 0;
   for (const product of existingProducts) {
+    if (product.source === "admin") {
+      preservedAdminProducts += 1;
+      console.log(`Preserved admin product products/${product.id}`);
+      continue;
+    }
     if (!keepIds.has(product.id)) deleteIds.add(product.id);
   }
 
@@ -124,6 +130,9 @@ async function main() {
 
   console.log(`Done: ${PRODUCTS.length} current products in Firestore (${projectId}).`);
   console.log(`Removed ${removed} legacy/demo product document${removed === 1 ? "" : "s"}.`);
+  if (preservedAdminProducts) {
+    console.log(`Preserved ${preservedAdminProducts} admin-created product${preservedAdminProducts === 1 ? "" : "s"}.`);
+  }
 }
 
 main().catch((error) => {

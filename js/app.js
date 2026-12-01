@@ -17,6 +17,9 @@ import {
   deleteDoc,
   collection,
   getDocs,
+  query,
+  where,
+  onSnapshot,
   serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 import {
@@ -27,6 +30,7 @@ import {
 import { firebaseConfig } from "./firebase-config.js";
 import { APP_CHECK_SITE_KEY, APP_CHECK_DEBUG_TOKEN } from "./app-check-config.js";
 import { API_BASE_URL, IS_LOCAL_PREVIEW } from "./api-config.js?v=20261202";
+import { PRODUCTS as STATIC_PRODUCTS } from "./products.js";
 
 const firebaseApp = initializeApp(firebaseConfig);
 const auth = getAuth(firebaseApp);
@@ -178,6 +182,8 @@ if (APP_CHECK_CONFIGURED) {
   const NEWSLETTER_KEY = "craftopia-newsletter";
   const API_ROOT = API_BASE_URL.replace(/\/+$/, "");
   const API_CONFIGURED = Boolean(API_ROOT) && !API_ROOT.includes("REPLACE");
+  const DELIVERY_NOTICE = "Ships & delivers within 15 days";
+  const storeSettings = { shippingPaise: 12000, gstPercent: 0 };
 
   const state = {
     view: "browse",
@@ -208,6 +214,16 @@ if (APP_CHECK_CONFIGURED) {
   const accountPage = document.getElementById("accountPage");
   const accountContent = document.getElementById("accountContent");
   const accountTabs = Array.from(document.querySelectorAll("[data-account-tab]"));
+  const adminPage = document.getElementById("adminPage");
+  const adminContent = document.getElementById("adminContent");
+  const adminTabs = Array.from(document.querySelectorAll("[data-admin-tab]"));
+  const adminNoticeEl = document.getElementById("adminNotice");
+  const adminEmailEl = document.getElementById("adminEmail");
+  const adminLink = document.getElementById("adminLink");
+  const invoiceModal = document.getElementById("invoiceModal");
+  const invoiceBody = document.getElementById("invoiceBody");
+  const invoiceClose = document.getElementById("invoiceClose");
+  const invoicePrint = document.getElementById("invoicePrint");
   const profileLink = document.getElementById("profileLink");
   const backLink = document.querySelector(".back-link");
   const navLinks = Array.from(document.querySelectorAll("[data-view]"));
@@ -265,6 +281,18 @@ if (APP_CHECK_CONFIGURED) {
   let accountOrders = [];
   let ordersLoading = false;
   let ordersError = "";
+  let ordersUnsubscribe = null;
+  let catalogueUnsubscribe = null;
+  let isAdmin = false;
+  let adminEmail = "";
+  let adminTab = "products";
+  let adminProducts = [];
+  let adminOrders = [];
+  let adminLoading = false;
+  let adminError = "";
+  let adminNotice = "";
+  let returnToAdminAfterAuth = false;
+  let invoiceOrder = null;
   const dropdowns = Array.from(document.querySelectorAll("[data-dropdown]"));
   const navDropdown = document.querySelector("[data-nav-dropdown]");
   const navScrim = document.getElementById("navScrim");
@@ -282,6 +310,43 @@ if (APP_CHECK_CONFIGURED) {
       minimumFractionDigits: whole ? 0 : 2,
       maximumFractionDigits: 2,
     });
+  }
+
+  function formatPaise(paise) {
+    return formatPrice((Number(paise) || 0) / 100);
+  }
+
+  function cartEstimate() {
+    const subtotalPaise = Math.round(cartTotal() * 100);
+    const shippingPaise = Number.isInteger(storeSettings.shippingPaise)
+      ? storeSettings.shippingPaise
+      : 12000;
+    const gstPercent = Number(storeSettings.gstPercent) || 0;
+    const taxPaise = Math.round(subtotalPaise * (gstPercent / 100));
+    return {
+      subtotalPaise,
+      shippingPaise,
+      taxPaise,
+      gstPercent,
+      totalPaise: subtotalPaise + shippingPaise + taxPaise,
+    };
+  }
+
+  function productStockBadge(product) {
+    if (product.soldOut) {
+      return '<span class="product-badge product-badge--sold">Sold out</span>';
+    }
+    if (product.madeToOrder) {
+      return '<span class="product-badge product-badge--made">Made to order</span>';
+    }
+    if (Number.isInteger(product.stock) && product.stock > 0 && product.stock <= 5) {
+      return `<span class="product-badge product-badge--low">Only ${product.stock} left</span>`;
+    }
+    return "";
+  }
+
+  function deliveryNoticeHTML(extraClass = "") {
+    return `<p class="delivery-note${extraClass ? ` ${extraClass}` : ""}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h11v10H3zM14 10h4l3 3v4h-7z"></path><circle cx="7" cy="18" r="1.6"></circle><circle cx="18" cy="18" r="1.6"></circle></svg>${DELIVERY_NOTICE}</p>`;
   }
 
   function productDescriptionHTML(text) {
@@ -328,7 +393,7 @@ if (APP_CHECK_CONFIGURED) {
       <a class="product-card" href="?product=${encodeURIComponent(product.id)}">
         <div class="product-media${product.image ? " product-media--photo" : ""}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};">
           ${media}
-          ${product.soldOut ? '<span class="product-badge">Sold out</span>' : ""}
+          ${productStockBadge(product)}
         </div>
         <div class="product-info">
           ${kicker}
@@ -343,6 +408,7 @@ if (APP_CHECK_CONFIGURED) {
     const [p1, p2, p3, p4] = product.palette;
     const icon = ICONS[product.art] || ICONS.art;
     const unavailable = product.soldOut;
+    const maxQuantity = product.madeToOrder ? 99 : Math.max(1, Number(product.stock) || 0);
     const images =
       Array.isArray(product.images) && product.images.length
         ? product.images
@@ -381,15 +447,15 @@ if (APP_CHECK_CONFIGURED) {
       <div class="product-detail-media${hasPhoto ? " product-detail-media--photo" : ""}" style="--p1:${p1};--p2:${p2};--p3:${p3};--p4:${p4};">
         ${mainImage}
         ${galleryControls}
-        ${unavailable ? '<span class="product-badge">Sold out</span>' : ""}
+        ${productStockBadge(product)}
       </div>`;
     const gallery = hasGallery ? `<div class="product-gallery">${media}${thumbnails}</div>` : media;
     const categoryLabel = product.subCategory
       ? `${product.category} · ${product.subCategory}`
       : "Craftopia";
     const note = product.madeToOrder
-      ? "Made to order — personalisation details are shared after checkout."
-      : "Shipping calculated at checkout.";
+      ? "Made to order — crafted for you and shipped within 15 days."
+      : "Fixed stock — ready to ship within 15 days.";
 
     return `
       ${gallery}
@@ -399,13 +465,21 @@ if (APP_CHECK_CONFIGURED) {
         <h1 class="detail-title" id="productTitle" tabindex="-1">${escapeHtml(product.name)}</h1>
         <p class="detail-price">${formatPrice(product.price)}</p>
         <p class="detail-note${product.madeToOrder ? " detail-note--made" : ""}">${escapeHtml(note)}</p>
+        ${deliveryNoticeHTML("delivery-note--detail")}
+        ${
+          product.soldOut
+            ? '<p class="stock-note stock-note--sold">Sold out — currently unavailable.</p>'
+            : !product.madeToOrder && Number.isInteger(product.stock) && product.stock > 0 && product.stock <= 5
+              ? `<p class="stock-note stock-note--low">Only ${product.stock} left — order soon.</p>`
+              : ""
+        }
 
         <div class="quantity">
           <span class="quantity-label" id="quantityLabel">Quantity</span>
           <div class="quantity-control" role="group" aria-labelledby="quantityLabel">
             <button class="qty-button" type="button" data-qty="-1" aria-label="Decrease quantity" ${unavailable || state.quantity <= 1 ? "disabled" : ""}>−</button>
             <span class="qty-value" id="qtyValue" aria-live="polite">${state.quantity}</span>
-            <button class="qty-button" type="button" data-qty="1" aria-label="Increase quantity" ${unavailable ? "disabled" : ""}>+</button>
+            <button class="qty-button" type="button" data-qty="1" aria-label="Increase quantity" ${unavailable || state.quantity >= maxQuantity ? "disabled" : ""}>+</button>
           </div>
         </div>
 
@@ -725,82 +799,140 @@ if (APP_CHECK_CONFIGURED) {
     if (!accountPage.hidden) renderAccountContent();
   }
 
+  function mapProductEntry(entry) {
+    const data = entry.data();
+    const pricePaise = Number(data.pricePaise);
+    if (!Number.isInteger(pricePaise) || pricePaise <= 0) return null;
+    if (data.active === false) return null;
+
+    const madeToOrder = data.madeToOrder === true;
+    const stock = Number.isInteger(data.stock) && data.stock >= 0 ? data.stock : 0;
+    const images = Array.isArray(data.images)
+      ? data.images.map(String).filter((image) => image.length > 0)
+      : [];
+    const image = images[0] || String(data.image || "");
+    if (!images.length && image) images.push(image);
+
+    return {
+      id: entry.id,
+      name: String(data.name || "Product"),
+      price: pricePaise / 100,
+      category: String(data.category || ""),
+      subCategory: String(data.subCategory || ""),
+      subSlug: String(data.subSlug || ""),
+      addedAt: String(data.addedAt || ""),
+      soldOut: !madeToOrder && (Boolean(data.soldOut) || stock === 0),
+      stock: madeToOrder ? null : stock,
+      madeToOrder,
+      salesCount: Number.isInteger(data.salesCount) && data.salesCount > 0 ? data.salesCount : 0,
+      description: String(data.description || ""),
+      image,
+      images,
+      art: String(data.art || "art"),
+      palette:
+        Array.isArray(data.palette) && data.palette.length === 4
+          ? data.palette.map(String)
+          : ["#f1e9dd", "#dcc8ad", "#b89b74", "#faf6ef"],
+    };
+  }
+
+  function staticCatalogueForOffline() {
+    return STATIC_PRODUCTS.map((product) => {
+      const images = Array.isArray(product.images)
+        ? product.images.map(String).filter(Boolean)
+        : product.image
+          ? [String(product.image)]
+          : [];
+      const madeToOrder = product.madeToOrder === true;
+      const stock = Number.isInteger(product.stock) && product.stock >= 0 ? product.stock : 0;
+      return {
+        ...product,
+        price: Number(product.price) || 0,
+        images,
+        image: images[0] || String(product.image || ""),
+        madeToOrder,
+        stock: madeToOrder ? null : stock,
+        soldOut: madeToOrder ? false : Boolean(product.soldOut) || stock === 0,
+        salesCount: Number.isInteger(product.salesCount) && product.salesCount > 0 ? product.salesCount : 0,
+        palette:
+          Array.isArray(product.palette) && product.palette.length === 4
+            ? product.palette.map(String)
+            : ["#f1e9dd", "#dcc8ad", "#b89b74", "#faf6ef"],
+      };
+    }).filter((product) => product.price > 0);
+  }
+
+  function applyCatalogue(products) {
+    if (!products.length) {
+      showCatalogueUnavailable("empty");
+      return;
+    }
+
+    PRODUCTS = products;
+    featuredRanks = null;
+    catalogState = "ready";
+    cart = normalizeCartItems(cart);
+    updateCartBadge();
+    render();
+    if (!cartPage.hidden) renderCart();
+    if (!checkoutPage.hidden) renderCheckout();
+    if (!accountPage.hidden) renderAccountContent();
+
+    if (hasQueryRoute() || location.hash.startsWith("#product/")) {
+      handleRoute();
+    }
+
+    if (currentUser && cartSyncPending) {
+      cartSyncPending = false;
+      syncCartForUser(currentUser);
+    }
+  }
+
+  function useStaticCatalogue(reason) {
+    const fallback = staticCatalogueForOffline();
+    if (!fallback.length) {
+      showCatalogueUnavailable(reason);
+      return;
+    }
+    applyCatalogue(fallback);
+  }
+
+  function subscribeCatalogue() {
+    if (catalogueUnsubscribe || typeof onSnapshot !== "function") return;
+    try {
+      catalogueUnsubscribe = onSnapshot(
+        collection(db, "products"),
+        (snapshot) => {
+          const remote = snapshot.docs
+            .map(mapProductEntry)
+            .filter(Boolean)
+            .sort((a, b) => b.addedAt.localeCompare(a.addedAt));
+          if (remote.length) applyCatalogue(remote);
+          else showCatalogueUnavailable("empty");
+        },
+        (error) => {
+          console.warn("Live catalogue sync failed.", error);
+          if (catalogState !== "ready") useStaticCatalogue("error");
+        }
+      );
+    } catch (error) {
+      console.warn("Could not subscribe to the live catalogue.", error);
+    }
+  }
+
   async function loadCatalogFromFirestore() {
     try {
       const snapshot = await getDocs(collection(db, "products"));
-      if (snapshot.empty) {
-        showCatalogueUnavailable("empty");
-        return;
-      }
-
       const remote = snapshot.docs
-        .map((entry) => {
-          const data = entry.data();
-          const pricePaise = Number(data.pricePaise);
-          if (!Number.isInteger(pricePaise) || pricePaise <= 0) return null;
-          if (data.active === false) return null;
-
-          const madeToOrder = data.madeToOrder === true;
-          const stock = Number.isInteger(data.stock) && data.stock >= 0 ? data.stock : 0;
-          const images = Array.isArray(data.images)
-            ? data.images.map(String).filter((image) => image.length > 0)
-            : [];
-          const image = images[0] || String(data.image || "");
-          if (!images.length && image) images.push(image);
-
-          return {
-            id: entry.id,
-            name: String(data.name || "Product"),
-            price: pricePaise / 100,
-            category: String(data.category || ""),
-            subCategory: String(data.subCategory || ""),
-            subSlug: String(data.subSlug || ""),
-            addedAt: String(data.addedAt || ""),
-            soldOut: !madeToOrder && (Boolean(data.soldOut) || stock === 0),
-            stock: madeToOrder ? null : stock,
-            madeToOrder,
-            salesCount: Number.isInteger(data.salesCount) && data.salesCount > 0 ? data.salesCount : 0,
-            description: String(data.description || ""),
-            image,
-            images,
-            art: String(data.art || "art"),
-            palette:
-              Array.isArray(data.palette) && data.palette.length === 4
-                ? data.palette.map(String)
-                : ["#f1e9dd", "#dcc8ad", "#b89b74", "#faf6ef"],
-          };
-        })
+        .map(mapProductEntry)
         .filter(Boolean)
         .sort((a, b) => b.addedAt.localeCompare(a.addedAt));
-
-      if (!remote.length) {
-        showCatalogueUnavailable("empty");
-        return;
-      }
-
-      PRODUCTS = remote;
-      featuredRanks = null;
-      catalogState = "ready";
-      cart = normalizeCartItems(cart);
-      updateCartBadge();
-      render();
-      if (!cartPage.hidden) renderCart();
-      if (!checkoutPage.hidden) renderCheckout();
-      if (!accountPage.hidden) renderAccountContent();
-
-      // Deep links: a ?product= URL or a legacy #product/<id> can now resolve.
-      if (hasQueryRoute() || location.hash.startsWith("#product/")) {
-        handleRoute();
-      }
-
-      if (currentUser && cartSyncPending) {
-        cartSyncPending = false;
-        syncCartForUser(currentUser);
-      }
+      applyCatalogue(remote);
     } catch (error) {
-      console.warn("Could not load the product catalogue from Firestore.", error);
-      showCatalogueUnavailable("error");
+      console.warn("Could not load products from Firestore; using the local catalogue.", error);
+      useStaticCatalogue("error");
     }
+    subscribeCatalogue();
   }
 
   function showCollection() {
@@ -971,6 +1103,16 @@ if (APP_CHECK_CONFIGURED) {
   }
 
   function handleRoute() {
+    if (location.hash !== "#admin" && adminPage) adminPage.hidden = true;
+
+    if (location.hash === "#admin") {
+      if (location.search) {
+        history.replaceState(null, "", `${location.pathname}#admin`);
+      }
+      showAdmin();
+      return;
+    }
+
     // Hash views win and drop any product/category query, so moving between
     // the storefront and cart/account always leaves a clean address bar.
     if (location.hash === "#checkout" || location.hash === "#account" || location.hash === "#cart") {
@@ -1007,8 +1149,11 @@ if (APP_CHECK_CONFIGURED) {
 
     const minus = productDetail.querySelector('[data-qty="-1"]');
     const plus = productDetail.querySelector('[data-qty="1"]');
+    const maxQuantity = currentProduct?.madeToOrder
+      ? 99
+      : Math.max(1, Number(currentProduct?.stock) || 1);
     if (minus) minus.disabled = state.quantity <= 1;
-    if (plus) plus.disabled = state.quantity >= 99;
+    if (plus) plus.disabled = state.quantity >= maxQuantity;
   }
 
   function productShareUrl(product) {
@@ -1461,12 +1606,16 @@ if (APP_CHECK_CONFIGURED) {
   }
 
   function addToCart(productId, quantity) {
+    const product = PRODUCTS.find((item) => item.id === productId);
+    if (!product || product.soldOut) return;
+    const maxQuantity = product.madeToOrder ? 99 : Math.max(1, Number(product.stock) || 0);
+    const addQuantity = Math.min(maxQuantity, Math.max(1, Number(quantity) || 1));
     const existing = cart.find((entry) => entry.id === productId);
 
     if (existing) {
-      existing.quantity = Math.min(99, existing.quantity + quantity);
+      existing.quantity = Math.min(maxQuantity, existing.quantity + addQuantity);
     } else {
-      cart.push({ id: productId, quantity: Math.min(99, Math.max(1, quantity)) });
+      cart.push({ id: productId, quantity: addQuantity });
     }
 
     saveCart();
@@ -1477,7 +1626,14 @@ if (APP_CHECK_CONFIGURED) {
     const entry = cart.find((item) => item.id === productId);
     if (!entry) return;
 
-    entry.quantity = Math.min(99, Math.max(1, entry.quantity + delta));
+    const product = PRODUCTS.find((item) => item.id === productId);
+    const maxQuantity = product
+      ? product.madeToOrder
+        ? 99
+        : Math.max(1, Number(product.stock) || 0)
+      : 99;
+
+    entry.quantity = Math.min(maxQuantity, Math.max(1, entry.quantity + delta));
     saveCart();
     updateCartBadge();
     renderCart();
@@ -1562,10 +1718,22 @@ if (APP_CHECK_CONFIGURED) {
           </div>
           <div class="cart-summary">
             <div class="cart-total-row">
-              <span>Estimated total</span>
-              <span>${formatPrice(cartTotal())}</span>
+              <span>Subtotal</span>
+              <span>${formatPaise(cartEstimate().subtotalPaise)}</span>
             </div>
-            <p class="cart-tax-note">Taxes, discounts and <span class="underline">shipping</span> calculated at checkout.</p>
+            <div class="cart-total-row">
+              <span>Shipping</span>
+              <span>${formatPaise(cartEstimate().shippingPaise)}</span>
+            </div>
+            <div class="cart-total-row">
+              <span>GST ${cartEstimate().gstPercent > 0 ? `(${cartEstimate().gstPercent}%)` : ""}</span>
+              <span>${formatPaise(cartEstimate().taxPaise)}${cartEstimate().gstPercent > 0 ? "" : " · Inclusive / N/A"}</span>
+            </div>
+            <div class="cart-total-row cart-total-row--grand">
+              <span>Estimated total</span>
+              <span>${formatPaise(cartEstimate().totalPaise)}</span>
+            </div>
+            <p class="cart-tax-note">${DELIVERY_NOTICE}. Final prices are confirmed at checkout.</p>
             <button class="button button--solid cart-checkout" type="button" data-action="checkout">Check out</button>
           </div>
         </div>
@@ -1626,9 +1794,16 @@ if (APP_CHECK_CONFIGURED) {
     }
 
     cartDrawerBody.innerHTML = `<div class="cart-drawer-items">${cart.map(cartDrawerItemHTML).join("")}</div>`;
+    const estimate = cartEstimate();
     cartDrawerFoot.innerHTML = `
-      <div class="cart-drawer-subtotal"><span>Subtotal</span><span>${formatPrice(cartTotal())}</span></div>
-      <p class="cart-drawer-note">Shipping and taxes calculated at checkout.</p>
+      <div class="cart-drawer-subtotal"><span>Subtotal</span><span>${formatPaise(estimate.subtotalPaise)}</span></div>
+      <div class="cart-drawer-line"><span>Shipping</span><span>${formatPaise(estimate.shippingPaise)}</span></div>
+      <div class="cart-drawer-line">
+        <span>GST ${estimate.gstPercent > 0 ? `(${estimate.gstPercent}%)` : ""}</span>
+        <span>${formatPaise(estimate.taxPaise)}${estimate.gstPercent > 0 ? "" : " · Inclusive / N/A"}</span>
+      </div>
+      <div class="cart-drawer-total"><span>Estimated total</span><span>${formatPaise(estimate.totalPaise)}</span></div>
+      <p class="cart-drawer-note">${DELIVERY_NOTICE}</p>
       <button class="button button--solid cart-drawer-checkout" type="button" data-drawer-action="checkout">Proceed to Checkout</button>
       <a class="cart-drawer-view" href="#cart">View full cart</a>
     `;
@@ -2053,6 +2228,14 @@ if (APP_CHECK_CONFIGURED) {
     });
   }
 
+  function fulfillmentStatusLabel(status) {
+    return {
+      processing: "Processing / Crafting",
+      shipped: "Shipped",
+      delivered: "Delivered",
+    }[status] || "Processing / Crafting";
+  }
+
   function orderCardHTML(order) {
     const itemCount = (order.items || []).reduce(
       (sum, item) => sum + (Number(item.quantity) || 0),
@@ -2066,6 +2249,8 @@ if (APP_CHECK_CONFIGURED) {
       ? status
       : "pending_payment";
     const id = escapeHtml(String(order.id || "").slice(0, 8));
+    const fulfillment = String(order.fulfillmentStatus || "processing");
+    const tracking = String(order.trackingNumber || "").trim();
 
     return `
       <article class="account-order">
@@ -2081,8 +2266,75 @@ if (APP_CHECK_CONFIGURED) {
         <p class="account-order-total">
           ${Number.isFinite(totalPaise) ? formatPrice(totalPaise / 100) : "—"}
         </p>
+        <div class="account-order-fulfillment">
+          <span class="fulfillment-badge fulfillment-badge--${escapeHtml(fulfillment)}">${escapeHtml(fulfillmentStatusLabel(fulfillment))}</span>
+          ${tracking ? `<span class="account-order-tracking">Tracking: ${escapeHtml(tracking)}</span>` : ""}
+        </div>
+        ${deliveryNoticeHTML("delivery-note--order")}
+        <div class="account-order-actions">
+          <button class="account-small-button" type="button" data-action="view-invoice" data-order-id="${escapeHtml(String(order.id || ""))}">View invoice</button>
+        </div>
       </article>
     `;
+  }
+
+  function timestampToIso(value) {
+    if (typeof value === "string") return value;
+    if (value && typeof value.toDate === "function") return value.toDate().toISOString();
+    return "";
+  }
+
+  function mapOrderDoc(entry) {
+    const data = entry.data();
+    return {
+      id: entry.id,
+      status: data.status,
+      items: data.items || [],
+      subtotalPaise: data.subtotalPaise,
+      shippingPaise: data.shippingPaise,
+      taxPaise: data.taxPaise,
+      gstPercent: Number(data.gstPercent) || 0,
+      totalPaise: data.totalPaise,
+      currency: data.currency,
+      shippingAddress: data.shippingAddress,
+      note: data.note || "",
+      fulfillmentStatus: data.fulfillmentStatus || "processing",
+      trackingNumber: data.trackingNumber || "",
+      createdAt: timestampToIso(data.createdAt),
+      paidAt: data.paidAt ? timestampToIso(data.paidAt) : null,
+      updatedAt: timestampToIso(data.updatedAt),
+    };
+  }
+
+  function stopOrdersListener() {
+    if (ordersUnsubscribe) {
+      ordersUnsubscribe();
+      ordersUnsubscribe = null;
+    }
+  }
+
+  function startOrdersListener(uid) {
+    stopOrdersListener();
+    if (!uid || typeof onSnapshot !== "function") return;
+    try {
+      ordersUnsubscribe = onSnapshot(
+        query(collection(db, "orders"), where("userId", "==", uid)),
+        (snapshot) => {
+          if (!currentUser || currentUser.uid !== uid) return;
+          accountOrders = snapshot.docs
+            .map(mapOrderDoc)
+            .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+          ordersLoading = false;
+          ordersError = "";
+          if (!accountPage.hidden && accountTab === "orders") renderAccountContent();
+        },
+        (error) => {
+          console.warn("Live order updates are unavailable; using the API order list.", error);
+        }
+      );
+    } catch (error) {
+      console.warn("Could not subscribe to live orders.", error);
+    }
   }
 
   async function loadOrders() {
@@ -2096,6 +2348,7 @@ if (APP_CHECK_CONFIGURED) {
     }
 
     const uid = currentUser.uid;
+    startOrdersListener(uid);
     ordersLoading = true;
     ordersError = "";
     if (!accountPage.hidden && accountTab === "orders") renderAccountContent();
@@ -2148,7 +2401,8 @@ if (APP_CHECK_CONFIGURED) {
       ? `<div class="account-success" role="status">
            <div class="account-success-copy">
              <strong class="account-success-title">Payment confirmed</strong>
-             <span>Order #${escapeHtml(String(checkoutSuccess.orderId).slice(0, 8))}${Number.isFinite(checkoutSuccess.totalPaise) ? ` · ${formatPrice(checkoutSuccess.totalPaise / 100)}` : ""} is being prepared. It will appear below.</span>
+             <span>Order #${escapeHtml(String(checkoutSuccess.orderId).slice(0, 8))}${Number.isFinite(checkoutSuccess.totalPaise) ? ` · ${formatPrice(checkoutSuccess.totalPaise / 100)}` : ""} is confirmed. Your invoice is available on the order card below.</span>
+             ${deliveryNoticeHTML("delivery-note--success")}
            </div>
            <button class="account-success-close" type="button" data-action="dismiss-checkout-success" aria-label="Dismiss confirmation">×</button>
          </div>`
@@ -2228,6 +2482,12 @@ if (APP_CHECK_CONFIGURED) {
       ${accountDataError ? `<p class="account-inline-note" role="alert">${escapeHtml(accountDataError)}</p>` : ""}
       ${authError ? `<p class="account-inline-note" role="alert">${escapeHtml(authError)}</p>` : ""}
 
+      <div class="account-section account-danger">
+        <h2 class="account-section-title">Delete account</h2>
+        <p class="account-danger-copy">Permanently delete your Craftopia profile, saved addresses and cart, then sign out. Order records are kept for fulfilment and tax purposes.</p>
+        <button class="account-danger-button" type="button" id="deleteAccountButton">Delete account</button>
+      </div>
+
       <div class="account-actions">
         <button class="account-signout" type="button" id="signOutButton" ${authBusy ? "disabled" : ""}>${authBusy ? "Signing out…" : "Sign out"}</button>
         <button class="account-signout-all" type="button" id="signOutAllButton">Sign out of all devices</button>
@@ -2260,6 +2520,377 @@ if (APP_CHECK_CONFIGURED) {
     if (accountTab === "orders") loadOrders();
   }
 
+
+  // ---------- order invoices ----------
+
+  function invoiceHTML(order) {
+    const address = order.shippingAddress || {};
+    const items = Array.isArray(order.items) ? order.items : [];
+    const subtotalPaise = Number(order.subtotalPaise) || 0;
+    const shippingPaise = Number(order.shippingPaise) || 0;
+    const taxPaise = Number(order.taxPaise) || 0;
+    const totalPaise = Number(order.totalPaise) || subtotalPaise + shippingPaise + taxPaise;
+    const gstPercent = Number(order.gstPercent) || 0;
+    const fulfillment = String(order.fulfillmentStatus || "processing");
+    const tracking = String(order.trackingNumber || "").trim();
+    const addressLines = [address.address, address.city, address.pin]
+      .filter(Boolean)
+      .map((line) => escapeHtml(String(line)))
+      .join("<br>");
+
+    return `
+      <div class="invoice-summary">
+        <div>
+          <span class="invoice-label">Order</span>
+          <strong>#${escapeHtml(String(order.id || ""))}</strong>
+        </div>
+        <div>
+          <span class="invoice-label">Placed</span>
+          <strong>${escapeHtml(formatOrderDate(order.createdAt))}</strong>
+        </div>
+        <div>
+          <span class="invoice-label">Payment</span>
+          <strong>${escapeHtml(orderStatusLabel(order.status || "pending_payment"))}</strong>
+        </div>
+      </div>
+      <div class="invoice-parties">
+        <div>
+          <span class="invoice-label">Ship to</span>
+          <strong>${escapeHtml(String(address.fullName || ""))}</strong><br>
+          ${addressLines}
+          ${address.phone ? `<br>${escapeHtml(String(address.phone))}` : ""}
+        </div>
+        <div>
+          <span class="invoice-label">Fulfilment</span>
+          <strong>${escapeHtml(fulfillmentStatusLabel(fulfillment))}</strong>
+          ${tracking ? `<br>Tracking: ${escapeHtml(tracking)}` : ""}
+        </div>
+      </div>
+      <table class="invoice-table">
+        <thead><tr><th>Item</th><th>Qty</th><th>Amount</th></tr></thead>
+        <tbody>
+          ${items.map((item) => `
+            <tr>
+              <td>${escapeHtml(String(item.name || "Product"))}</td>
+              <td>${Number(item.quantity) || 0}</td>
+              <td>${formatPrice((Number(item.lineTotalPaise) || 0) / 100)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+      <div class="invoice-totals">
+        <div><span>Subtotal</span><span>${formatPaise(subtotalPaise)}</span></div>
+        <div><span>Shipping</span><span>${formatPaise(shippingPaise)}</span></div>
+        <div><span>GST ${gstPercent > 0 ? `(${gstPercent}%)` : "· Inclusive / not applicable"}</span><span>${formatPaise(taxPaise)}</span></div>
+        <div class="invoice-grand"><span>${order.status === "paid" ? "Total paid" : "Total"}</span><span>${formatPaise(totalPaise)}</span></div>
+      </div>
+      ${deliveryNoticeHTML("delivery-note--invoice")}
+      ${order.note ? `<p class="invoice-note"><span class="invoice-label">Note</span> ${escapeHtml(String(order.note))}</p>` : ""}
+    `;
+  }
+
+  function openInvoice(orderId) {
+    const order = accountOrders.find((entry) => entry.id === orderId);
+    if (!order || !invoiceModal || !invoiceBody) return;
+    invoiceOrder = order;
+    invoiceBody.innerHTML = invoiceHTML(order);
+    invoiceModal.hidden = false;
+    document.body.classList.add("invoice-open");
+    if (invoiceClose) invoiceClose.focus();
+  }
+
+  function closeInvoice() {
+    if (!invoiceModal) return;
+    invoiceModal.hidden = true;
+    invoiceOrder = null;
+    document.body.classList.remove("invoice-open");
+  }
+
+  // ---------- account deletion ----------
+
+  async function deleteAccount() {
+    if (!currentUser || authBusy) return;
+    const confirmed = window.confirm(
+      "Delete your Craftopia account data? This removes your profile, saved addresses and cart, then signs you out. Your order records are kept for fulfilment and tax."
+    );
+    if (!confirmed) return;
+
+    authBusy = true;
+    authError = "";
+    accountDataError = "";
+    renderAccountContent();
+
+    try {
+      await apiFetch("/account", {
+        method: "DELETE",
+        body: JSON.stringify({ addressIds: addresses.map((address) => address.id) }),
+      });
+
+      cart = [];
+      cartNote = "";
+      addresses = [];
+      accountOrders = [];
+      checkoutSuccess = null;
+      stopOrdersListener();
+      try {
+        localStorage.removeItem(CART_KEY);
+        localStorage.removeItem(CART_NOTE_KEY);
+      } catch {
+        // Storage can be unavailable; the signed-out state still clears memory.
+      }
+      updateCartBadge();
+      await signOut(auth);
+      goToHash("#browse");
+      showToast("Your Craftopia account data has been deleted.");
+    } catch (error) {
+      authBusy = false;
+      accountDataError = error.message || "Couldn't delete your account data.";
+      renderAccountContent();
+    }
+  }
+
+  // ---------- admin ----------
+
+  function updateAdminLink() {
+    if (adminLink) adminLink.hidden = !isAdmin;
+  }
+
+  async function refreshAdminStatus() {
+    if (!currentUser || !API_CONFIGURED) {
+      isAdmin = false;
+      updateAdminLink();
+      return;
+    }
+    try {
+      const data = await apiFetch("/admin/me");
+      isAdmin = Boolean(data.admin);
+      adminEmail = String(data.email || currentUser.email || "");
+    } catch (error) {
+      console.warn("Could not check admin access.", error);
+      isAdmin = false;
+    }
+    updateAdminLink();
+  }
+
+  function showAdmin() {
+    closeNavMenu();
+    closeDropdowns();
+    closeSearch({ restoreFocus: false });
+    closeCartDrawer({ restoreFocus: false });
+    currentProduct = null;
+    collectionSection.hidden = true;
+    productPage.hidden = true;
+    productDetail.innerHTML = "";
+    cartPage.hidden = true;
+    checkoutPage.hidden = true;
+    accountPage.hidden = true;
+    authPage.hidden = true;
+    document.body.classList.add("auth-mode");
+    window.scrollTo({ top: 0, behavior: "auto" });
+
+    if (!authReady || !currentUser) {
+      returnToAdminAfterAuth = true;
+      adminPage.hidden = true;
+      authPage.hidden = false;
+      updateAuthTitle();
+      renderAuth();
+      return;
+    }
+
+    adminPage.hidden = false;
+    adminNotice = "";
+    adminError = "";
+    adminEmailEl.textContent = adminEmail || currentUser.email || "";
+    document.title = "Admin — Craftopia";
+
+    refreshAdminStatus().then(() => {
+      if (!currentUser || !adminPage || adminPage.hidden) return;
+      if (!isAdmin) {
+        adminContent.innerHTML = `
+          <div class="admin-denied">
+            <h2>Admin access required</h2>
+            <p>This account (${escapeHtml(currentUser.email || "signed-in user")}) is not on the Craftopia admin list.</p>
+            <a class="button button--outline" href="#account">Back to account</a>
+          </div>
+        `;
+        return;
+      }
+      adminEmailEl.textContent = adminEmail || currentUser.email || "";
+      renderAdmin();
+      loadAdminData();
+    });
+  }
+
+  function renderAdmin() {
+    adminTabs.forEach((button) => {
+      const active = button.dataset.adminTab === adminTab;
+      button.classList.toggle("is-active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
+
+    if (adminNoticeEl) {
+      adminNoticeEl.textContent = adminNotice || "";
+      adminNoticeEl.hidden = !adminNotice;
+    }
+
+    if (adminLoading) {
+      adminContent.innerHTML = '<p class="admin-status">Loading store data…</p>';
+      return;
+    }
+    if (adminError) {
+      adminContent.innerHTML = `<div class="admin-error" role="alert">${escapeHtml(adminError)}<button class="button button--outline" type="button" data-admin-reload>Try again</button></div>`;
+      return;
+    }
+
+    adminContent.innerHTML = adminTab === "orders" ? adminOrdersHTML() : adminProductsHTML();
+  }
+
+  async function loadAdminData() {
+    if (!currentUser || !isAdmin) return;
+    adminLoading = true;
+    adminError = "";
+    renderAdmin();
+    try {
+      const [productsData, ordersData] = await Promise.all([
+        apiFetch("/admin/products"),
+        apiFetch("/admin/orders"),
+      ]);
+      adminProducts = Array.isArray(productsData.products) ? productsData.products : [];
+      adminOrders = Array.isArray(ordersData.orders) ? ordersData.orders : [];
+    } catch (error) {
+      adminError = error.message || "Couldn't load store data.";
+    } finally {
+      adminLoading = false;
+      renderAdmin();
+    }
+  }
+
+  function adminProductsHTML() {
+    const rows = adminProducts.length
+      ? adminProducts.map((product) => {
+          const made = product.madeToOrder === true;
+          return `
+            <article class="admin-product" data-product-id="${escapeHtml(String(product.id || ""))}">
+              <div class="admin-product-copy">
+                <h3>${escapeHtml(String(product.name || "Product"))}</h3>
+                <p>${escapeHtml(String(product.category || ""))}${product.subCategory ? ` · ${escapeHtml(String(product.subCategory))}` : ""}</p>
+                <p class="admin-product-meta">ID: ${escapeHtml(String(product.id || ""))} · ${Array.isArray(product.images) ? product.images.length : 0} image${Array.isArray(product.images) && product.images.length === 1 ? "" : "s"}</p>
+              </div>
+              <div class="admin-product-controls">
+                <label>Price ₹<input data-admin-price type="number" min="1" step="1" value="${Number(product.pricePaise || 0) / 100}"></label>
+                <label>Mode
+                  <select data-admin-mode>
+                    <option value="made-to-order"${made ? " selected" : ""}>Made to order</option>
+                    <option value="fixed"${made ? "" : " selected"}>Fixed stock</option>
+                  </select>
+                </label>
+                <label>Stock<input data-admin-stock type="number" min="0" step="1" value="${made ? "" : Number(product.stock) || 0}" ${made ? "disabled" : ""}></label>
+                <div class="admin-product-actions">
+                  <button class="account-small-button account-small-button--dark" type="button" data-admin-save>Save</button>
+                  <button class="account-text-button" type="button" data-admin-delete>Delete</button>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join("")
+      : '<p class="admin-status">No products yet. Add the first one above.</p>';
+
+    return `
+      <section class="admin-panel">
+        <div class="admin-panel-head">
+          <div><p class="admin-eyebrow">Catalogue</p><h2>Add a product</h2></div>
+        </div>
+        <form class="admin-form" id="adminProductForm">
+          <div class="admin-form-grid">
+            <label class="admin-form-wide">Title<input name="name" required maxlength="200" placeholder="e.g. Birthday Magazine"></label>
+            <label>Category<input name="category" value="Magazines" maxlength="80"></label>
+            <label>Sub-category<input name="subCategory" maxlength="80" placeholder="e.g. Birthday Magazine"></label>
+            <label>Price ₹<input name="price" type="number" min="1" step="1" required placeholder="449"></label>
+            <label>Availability
+              <select name="mode" id="adminProductMode">
+                <option value="made-to-order">Made to order</option>
+                <option value="fixed">Fixed stock quantity</option>
+              </select>
+            </label>
+            <label class="admin-form-wide">Stock quantity<input name="stock" id="adminProductStock" type="number" min="0" step="1" value="0" disabled></label>
+            <label class="admin-form-wide">Description<textarea name="description" rows="3" maxlength="4000"></textarea></label>
+            <label class="admin-form-wide">Image URLs <span class="admin-hint">One per line</span><textarea name="images" rows="3" placeholder="https://…/image.jpg"></textarea></label>
+          </div>
+          <div class="admin-form-actions">
+            <button class="button button--solid" type="submit">Add product</button>
+          </div>
+        </form>
+      </section>
+      <section class="admin-panel">
+        <div class="admin-panel-head">
+          <div><p class="admin-eyebrow">Live catalogue</p><h2>Products <span class="admin-count">${adminProducts.length}</span></h2></div>
+        </div>
+        <div class="admin-product-list">${rows}</div>
+      </section>
+    `;
+  }
+
+  function adminOrdersHTML() {
+    if (!adminOrders.length) {
+      return '<div class="admin-panel"><p class="admin-status">No orders yet.</p></div>';
+    }
+
+    return `
+      <section class="admin-panel">
+        <div class="admin-panel-head">
+          <div><p class="admin-eyebrow">Fulfilment</p><h2>Orders <span class="admin-count">${adminOrders.length}</span></h2></div>
+        </div>
+        <div class="admin-order-list">
+          ${adminOrders.map((order) => {
+            const address = order.shippingAddress || {};
+            const items = Array.isArray(order.items) ? order.items : [];
+            const fulfillment = order.fulfillmentStatus || "processing";
+            return `
+              <article class="admin-order" data-order-id="${escapeHtml(String(order.id || ""))}">
+                <header class="admin-order-head">
+                  <div>
+                    <h3>#${escapeHtml(String(order.id || ""))}</h3>
+                    <p>${escapeHtml(formatOrderDate(order.createdAt))} · ${escapeHtml(orderStatusLabel(order.status || "pending_payment"))}</p>
+                  </div>
+                  <strong>${formatPaise(Number(order.totalPaise) || 0)}</strong>
+                </header>
+                <div class="admin-order-grid">
+                  <div>
+                    <p class="admin-order-label">Customer</p>
+                    <p><strong>${escapeHtml(String(address.fullName || order.email || "Customer"))}</strong></p>
+                    <p>${escapeHtml(String(address.phone || ""))}</p>
+                    <p>${escapeHtml(String(order.email || ""))}</p>
+                  </div>
+                  <div>
+                    <p class="admin-order-label">Ship to</p>
+                    <p>${escapeHtml(String(address.address || ""))}</p>
+                    <p>${escapeHtml(String(address.city || ""))} ${escapeHtml(String(address.pin || ""))}</p>
+                  </div>
+                  <div>
+                    <p class="admin-order-label">Items</p>
+                    ${items.map((item) => `<p>${escapeHtml(String(item.name || "Item"))} × ${Number(item.quantity) || 0}</p>`).join("")}
+                  </div>
+                  <div>
+                    <p class="admin-order-label">Fulfilment</p>
+                    <select data-admin-fulfillment>
+                      <option value="processing"${fulfillment === "processing" ? " selected" : ""}>Processing / Crafting</option>
+                      <option value="shipped"${fulfillment === "shipped" ? " selected" : ""}>Shipped</option>
+                      <option value="delivered"${fulfillment === "delivered" ? " selected" : ""}>Delivered</option>
+                    </select>
+                    <input data-admin-tracking maxlength="80" placeholder="Tracking number" value="${escapeHtml(String(order.trackingNumber || ""))}">
+                    <button class="account-small-button account-small-button--dark" type="button" data-admin-order-save>Save fulfilment</button>
+                    ${deliveryNoticeHTML("delivery-note--admin")}
+                  </div>
+                </div>
+              </article>
+            `;
+          }).join("")}
+        </div>
+      </section>
+    `;
+  }
+
   // ---------- checkout ----------
 
   function showWorkerBanner() {
@@ -2288,6 +2919,16 @@ if (APP_CHECK_CONFIGURED) {
         cache: "no-store",
       });
       workerAvailable = response.ok;
+      if (response.ok) {
+        const data = await response.json().catch(() => null);
+        if (data) {
+          if (Number.isInteger(data.shippingPaise)) {
+            storeSettings.shippingPaise = data.shippingPaise;
+          }
+          const gst = Number(data.gstPercent);
+          if (Number.isFinite(gst) && gst >= 0) storeSettings.gstPercent = gst;
+        }
+      }
     } catch {
       workerAvailable = false;
     } finally {
@@ -2297,6 +2938,8 @@ if (APP_CHECK_CONFIGURED) {
     if (workerAvailable) hideWorkerBanner();
     else showWorkerBanner();
 
+    if (!cartPage.hidden) renderCart();
+    renderCartDrawer();
     if (!checkoutPage.hidden) renderCheckout();
     if (!accountPage.hidden && accountTab === "orders") renderAccountContent();
     return workerAvailable;
@@ -2451,6 +3094,12 @@ if (APP_CHECK_CONFIGURED) {
     const draft = getCheckoutDraft();
     const lines = checkoutCartLines();
     const clientTotal = lines.reduce((sum, line) => sum + line.lineTotal, 0);
+    const clientSubtotalPaise = Math.round(clientTotal * 100);
+    const clientShippingPaise = Number.isInteger(storeSettings.shippingPaise)
+      ? storeSettings.shippingPaise
+      : 12000;
+    const clientTaxPaise = Math.round(clientSubtotalPaise * ((Number(storeSettings.gstPercent) || 0) / 100));
+    const clientTotalPaise = clientSubtotalPaise + clientShippingPaise + clientTaxPaise;
     const backendNote = !API_CONFIGURED
       ? '<p class="checkout-error" role="alert">The checkout backend is not configured yet. Set API_BASE_URL in js/api-config.js.</p>'
       : workerAvailable === false
@@ -2497,7 +3146,7 @@ if (APP_CHECK_CONFIGURED) {
           ${backendNote}
 
           <button class="button button--solid checkout-pay" type="submit" ${checkoutBusy || !API_CONFIGURED || workerAvailable === false ? "disabled" : ""}>
-            ${checkoutBusy ? "Processing…" : `Pay ${formatPrice(clientTotal)}`}
+            ${checkoutBusy ? "Processing…" : `Pay ${formatPaise(clientTotalPaise)}`}
           </button>
           <p class="checkout-legal">
             Payments are processed securely by Razorpay. Craftopia never stores card details.
@@ -2520,20 +3169,21 @@ if (APP_CHECK_CONFIGURED) {
           </div>
           <div class="checkout-total-row">
             <span>Subtotal</span>
-            <span>${formatPrice(clientTotal)}</span>
+            <span>${formatPaise(clientSubtotalPaise)}</span>
           </div>
           <div class="checkout-total-row">
-            <span>Shipping <em>temporary</em></span>
-            <span>${formatPrice(0)}</span>
+            <span>Shipping <em>flat</em></span>
+            <span>${formatPaise(clientShippingPaise)}</span>
           </div>
           <div class="checkout-total-row">
-            <span>Tax <em>temporary</em></span>
-            <span>${formatPrice(0)}</span>
+            <span>GST ${storeSettings.gstPercent > 0 ? `<em>(${storeSettings.gstPercent}%)</em>` : "<em>Inclusive / not applicable</em>"}</span>
+            <span>${formatPaise(clientTaxPaise)}</span>
           </div>
           <div class="checkout-total-row checkout-total-row--grand">
             <span>Total</span>
-            <span>${formatPrice(clientTotal)}</span>
+            <span>${formatPaise(clientTotalPaise)}</span>
           </div>
+          <p class="checkout-delivery">${DELIVERY_NOTICE}</p>
           <p class="checkout-legal">
             Final prices and totals are recalculated on the server before payment.
           </p>
@@ -3138,6 +3788,22 @@ if (APP_CHECK_CONFIGURED) {
   });
 
   accountPage.addEventListener("click", (event) => {
+    const invoiceButton = event.target.closest('[data-action="view-invoice"]');
+    if (invoiceButton) {
+      openInvoice(invoiceButton.dataset.orderId);
+      return;
+    }
+
+    if (event.target.closest("#deleteAccountButton")) {
+      deleteAccount();
+      return;
+    }
+
+    if (event.target.closest("#adminLink")) {
+      goToHash("#admin");
+      return;
+    }
+
     if (event.target.closest('[data-action="dismiss-checkout-success"]')) {
       checkoutSuccess = null;
       renderAccountContent();
@@ -3204,6 +3870,166 @@ if (APP_CHECK_CONFIGURED) {
     event.preventDefault();
     saveAddressFromForm(event.target);
   });
+
+
+  if (invoiceModal) {
+    invoiceModal.addEventListener("click", (event) => {
+      if (event.target.closest("[data-invoice-close]") || event.target === invoiceModal) {
+        closeInvoice();
+      }
+    });
+  }
+  if (invoiceClose) invoiceClose.addEventListener("click", closeInvoice);
+  if (invoicePrint) {
+    invoicePrint.addEventListener("click", () => {
+      if (invoiceOrder) window.print();
+    });
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && invoiceModal && !invoiceModal.hidden) {
+      closeInvoice();
+    }
+  });
+
+  async function adminMutate(action, message) {
+    try {
+      await action();
+      adminNotice = message;
+      await loadAdminData();
+    } catch (error) {
+      adminLoading = false;
+      adminError = error.message || "The admin action failed.";
+      renderAdmin();
+    }
+  }
+
+  if (adminPage) {
+    adminPage.addEventListener("click", async (event) => {
+      const tab = event.target.closest("[data-admin-tab]");
+      if (tab) {
+        adminTab = tab.dataset.adminTab === "orders" ? "orders" : "products";
+        adminNotice = "";
+        renderAdmin();
+        return;
+      }
+
+      if (event.target.closest("[data-admin-reload]")) {
+        await loadAdminData();
+        return;
+      }
+
+      const deleteButton = event.target.closest("[data-admin-delete]");
+      if (deleteButton) {
+        const row = deleteButton.closest("[data-product-id]");
+        const id = row?.dataset.productId;
+        if (!id) return;
+        const product = adminProducts.find((entry) => entry.id === id);
+        if (!window.confirm(`Delete “${product?.name || id}” from the live catalogue?`)) return;
+        await adminMutate(
+          () => apiFetch(`/admin/products/${encodeURIComponent(id)}`, { method: "DELETE" }),
+          "Product deleted from Firestore."
+        );
+        return;
+      }
+
+      const saveButton = event.target.closest("[data-admin-save]");
+      if (saveButton) {
+        const row = saveButton.closest("[data-product-id]");
+        const id = row?.dataset.productId;
+        if (!id) return;
+        const mode = row.querySelector("[data-admin-mode]").value;
+        const body = {
+          price: Number(row.querySelector("[data-admin-price]").value),
+          madeToOrder: mode === "made-to-order",
+        };
+        if (!body.madeToOrder) {
+          body.stock = Number(row.querySelector("[data-admin-stock]").value || 0);
+        }
+        await adminMutate(
+          () => apiFetch(`/admin/products/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          }),
+          "Product updated."
+        );
+        return;
+      }
+
+      const orderButton = event.target.closest("[data-admin-order-save]");
+      if (orderButton) {
+        const card = orderButton.closest("[data-order-id]");
+        const id = card?.dataset.orderId;
+        if (!id) return;
+        const body = {
+          fulfillmentStatus: card.querySelector("[data-admin-fulfillment]").value,
+          trackingNumber: card.querySelector("[data-admin-tracking]").value,
+        };
+        await adminMutate(
+          () => apiFetch(`/admin/orders/${encodeURIComponent(id)}/fulfillment`, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          }),
+          "Fulfilment updated. The customer sees it live in Orders."
+        );
+      }
+    });
+
+    adminPage.addEventListener("submit", async (event) => {
+      if (event.target.id !== "adminProductForm") return;
+      event.preventDefault();
+      const form = event.target;
+      const data = new FormData(form);
+      const madeToOrder = data.get("mode") === "made-to-order";
+      const body = {
+        name: String(data.get("name") || "").trim(),
+        category: String(data.get("category") || "").trim(),
+        subCategory: String(data.get("subCategory") || "").trim(),
+        price: Number(data.get("price")),
+        description: String(data.get("description") || "").trim(),
+        images: String(data.get("images") || "").split(/[\n,]+/).map((url) => url.trim()).filter(Boolean),
+        madeToOrder,
+      };
+      if (!madeToOrder) body.stock = Number(data.get("stock") || 0);
+      try {
+        await apiFetch("/admin/products", { method: "POST", body: JSON.stringify(body) });
+        form.reset();
+        const modeSelect = document.getElementById("adminProductMode");
+        const stockInput = document.getElementById("adminProductStock");
+        if (modeSelect) modeSelect.value = "made-to-order";
+        if (stockInput) {
+          stockInput.value = "0";
+          stockInput.disabled = true;
+        }
+        adminNotice = "Product added to Firestore.";
+        await loadAdminData();
+      } catch (error) {
+        adminLoading = false;
+        adminError = error.message || "Couldn't add the product.";
+        renderAdmin();
+      }
+    });
+
+    adminPage.addEventListener("change", (event) => {
+      if (event.target.id === "adminProductMode") {
+        const stock = document.getElementById("adminProductStock");
+        if (stock) {
+          const made = event.target.value === "made-to-order";
+          stock.disabled = made;
+          if (made) stock.value = "0";
+        }
+        return;
+      }
+      if (event.target.matches("[data-admin-mode]")) {
+        const row = event.target.closest("[data-product-id]");
+        const stock = row?.querySelector("[data-admin-stock]");
+        if (stock) {
+          const made = event.target.value === "made-to-order";
+          stock.disabled = made;
+          if (made) stock.value = "";
+        }
+      }
+    });
+  }
 
   checkoutPage.addEventListener("input", (event) => {
     if (!event.target.closest("#checkoutForm")) return;
@@ -3308,9 +4134,21 @@ if (APP_CHECK_CONFIGURED) {
         cartSyncPending = true;
       }
       loadAddressesFromFirestore(user.uid);
+      refreshAdminStatus().then(() => {
+        if (!currentUser || currentUser.uid !== user.uid) return;
+        if (returnToAdminAfterAuth) {
+          returnToAdminAfterAuth = false;
+          goToHash("#admin");
+          return;
+        }
+        if (location.hash === "#admin") showAdmin();
+      });
     } else {
       cartSyncPending = false;
       clearTimeout(cartWriteTimer);
+      stopOrdersListener();
+      isAdmin = false;
+      updateAdminLink();
       addresses = [];
       cart = loadCart();
       cartNote = loadCartNote();

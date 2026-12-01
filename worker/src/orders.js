@@ -26,12 +26,16 @@ function publicOrder(order) {
     subtotalPaise: order.subtotalPaise,
     shippingPaise: order.shippingPaise,
     taxPaise: order.taxPaise,
+    gstPercent: Number(order.gstPercent) || 0,
     totalPaise: order.totalPaise,
     currency: order.currency,
     shippingAddress: order.shippingAddress,
     note: order.note || "",
+    fulfillmentStatus: order.fulfillmentStatus || "processing",
+    trackingNumber: order.trackingNumber || "",
     createdAt: order.createdAt,
     paidAt: order.paidAt || null,
+    updatedAt: order.updatedAt || order.paidAt || order.createdAt,
   };
 }
 

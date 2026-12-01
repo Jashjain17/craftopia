@@ -3,6 +3,7 @@ import { verifyAppCheckToken } from "./app-check.js";
 import { verifyFirebaseIdToken } from "./firebase-token.js";
 import { verifyWebhookSignature } from "./razorpay.js";
 import { createStore } from "./store.js";
+import { FLAT_SHIPPING_PAISE, normaliseGstPercent } from "./validation.js";
 import {
   createCheckout,
   getOrder,
@@ -11,6 +12,16 @@ import {
   releaseExpiredReservations,
   verifyCheckoutPayment,
 } from "./orders.js";
+import {
+  adminMe,
+  createAdminProduct,
+  deleteAdminProduct,
+  listAdminOrders,
+  listAdminProducts,
+  requireAdmin,
+  updateAdminOrder,
+  updateAdminProduct,
+} from "./admin.js";
 
 const rateBuckets = new Map();
 const RATE_WINDOW_MS = 60_000;
@@ -72,7 +83,7 @@ function corsHeaders(request, env) {
   const allowed = parseAllowedOrigins(env);
   const headers = {
     Vary: "Origin",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Firebase-AppCheck",
     "Access-Control-Max-Age": "600",
   };
@@ -190,6 +201,8 @@ export async function handleRequest(request, env, deps = {}) {
           ok: true,
           service: "craftopia-api",
           appCheck: appCheckEnabled(env) ? "enabled" : "disabled",
+          shippingPaise: FLAT_SHIPPING_PAISE,
+          gstPercent: normaliseGstPercent(env.GST_PERCENT),
         },
         200,
         cors
@@ -264,6 +277,74 @@ export async function handleRequest(request, env, deps = {}) {
       }
       const order = await getOrder({ user, orderId, store });
       return json({ order }, 200, cors);
+    }
+
+    if (request.method === "GET" && url.pathname === "/admin/me") {
+      await requireAppCheck(request, env, deps);
+      const user = await requireUser(request, env, deps);
+      return json(adminMe(user, env), 200, cors);
+    }
+
+    if (url.pathname.startsWith("/admin/")) {
+      await requireAppCheck(request, env, deps);
+      const user = await requireUser(request, env, deps);
+      requireAdmin(user, env);
+      const store = await getStore(env, deps);
+
+      if (request.method === "GET" && url.pathname === "/admin/products") {
+        return json({ products: await listAdminProducts({ store }) }, 200, cors);
+      }
+
+      if (request.method === "POST" && url.pathname === "/admin/products") {
+        const body = await readJson(request);
+        return json(await createAdminProduct({ body, store }), 201, cors);
+      }
+
+      const productMatch = url.pathname.match(/^\/admin\/products\/([^/]+)$/);
+      if (productMatch) {
+        const productId = decodeURIComponent(productMatch[1]);
+        if (request.method === "PATCH") {
+          const body = await readJson(request);
+          return json(await updateAdminProduct({ productId, body, store }), 200, cors);
+        }
+        if (request.method === "DELETE") {
+          return json(await deleteAdminProduct({ productId, store }), 200, cors);
+        }
+      }
+
+      if (request.method === "GET" && url.pathname === "/admin/orders") {
+        return json({ orders: await listAdminOrders({ store }) }, 200, cors);
+      }
+
+      const fulfillmentMatch = url.pathname.match(/^\/admin\/orders\/([^/]+)\/fulfillment$/);
+      if (request.method === "PATCH" && fulfillmentMatch) {
+        const body = await readJson(request);
+        return json(
+          await updateAdminOrder({
+            orderId: decodeURIComponent(fulfillmentMatch[1]),
+            body,
+            store,
+          }),
+          200,
+          cors
+        );
+      }
+
+      throw new ApiError(404, "not_found", "Not found.");
+    }
+
+    if (request.method === "DELETE" && url.pathname === "/account") {
+      await requireAppCheck(request, env, deps);
+      const user = await requireUser(request, env, deps);
+      const store = await getStore(env, deps);
+      let body = {};
+      try {
+        body = await readJson(request);
+      } catch {
+        body = {};
+      }
+      const result = await store.deleteAccountData(user.uid, body?.addressIds || []);
+      return json(result, 200, cors);
     }
 
     throw new ApiError(404, "not_found", "Not found.");

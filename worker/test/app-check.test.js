@@ -142,6 +142,8 @@ test("health reports whether App Check is enforced", async () => {
     ok: true,
     service: "craftopia-api",
     appCheck: "enabled",
+    shippingPaise: 12000,
+    gstPercent: 0,
   });
 
   const disabled = await handleRequest(

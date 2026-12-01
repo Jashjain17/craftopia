@@ -38,7 +38,7 @@ function request(path, { method = "POST", body } = {}) {
   });
 }
 
-function depsFor({ store, fetchFn = razorpayFetch({ amountPaise: 49800 }) }) {
+function depsFor({ store, fetchFn = razorpayFetch({ amountPaise: 61800 }) }) {
   return {
     store,
     fetch: fetchFn,
@@ -235,7 +235,7 @@ test("Store.reserveOrder writes the stock update and order create in one transac
     stockReleaseAt: new Date(NOW_MS + STOCK_HOLD_MS).toISOString(),
   });
 
-  assert.equal(totals.totalPaise, 49800);
+  assert.equal(totals.totalPaise, 61800);
   assert.equal(db.commits.length, 1);
   assert.equal(db.commits[0].transaction, "tx-1");
   assert.deepEqual(db.rollbacks, []);
@@ -250,7 +250,7 @@ test("Store.reserveOrder writes the stock update and order create in one transac
   const orderWrite = writes.find((write) => write.update.name === "orders/order-tx");
   assert.deepEqual(orderWrite.currentDocument, { exists: false });
   const created = fromFirestoreFields(orderWrite.update.fields);
-  assert.equal(created.totalPaise, 49800);
+  assert.equal(created.totalPaise, 61800);
   assert.equal(created.stockReserved, true);
 });
 
@@ -280,7 +280,7 @@ test("Store.runTransaction retries the whole transaction after an ABORTED commit
     stockReleaseAt: new Date(NOW_MS + STOCK_HOLD_MS).toISOString(),
   });
 
-  assert.equal(totals.totalPaise, 24900);
+  assert.equal(totals.totalPaise, 36900);
   assert.equal(attempt, 2);
   assert.equal(db.commits.length, 1);
   assert.equal(db.rollbacks.length, 1);
@@ -446,7 +446,7 @@ const magazineId = "mothers-day-magazine-edition-1";
 test("made-to-order checkout succeeds with zero stock and no expiry hold", async () => {
   resetRateLimits();
   const store = createFakeStore({ products: [magazine()] });
-  const deps = depsFor({ store, fetchFn: razorpayFetch({ amountPaise: 89800 }) });
+  const deps = depsFor({ store, fetchFn: razorpayFetch({ amountPaise: 101800 }) });
 
   const response = await handleRequest(
     request("/checkout/create", {
@@ -466,7 +466,7 @@ test("made-to-order checkout succeeds with zero stock and no expiry hold", async
   assert.equal(order.stockReserved, false);
   assert.equal(order.stockReleaseAt, undefined);
   assert.equal(order.items[0].madeToOrder, true);
-  assert.equal(order.totalPaise, 89800);
+  assert.equal(order.totalPaise, 101800);
 });
 
 test("Store.reserveOrder writes no stock for a made-to-order-only order", async () => {
@@ -484,7 +484,7 @@ test("Store.reserveOrder writes no stock for a made-to-order-only order", async 
     stockReleaseAt: new Date(NOW_MS + STOCK_HOLD_MS).toISOString(),
   });
 
-  assert.equal(totals.totalPaise, 89800);
+  assert.equal(totals.totalPaise, 101800);
   const writes = db.commits[0].writes;
   assert.equal(writes.length, 1);
 
@@ -512,7 +512,7 @@ test("mixed carts reserve stock only for stocked lines", async () => {
     stockReleaseAt: new Date(NOW_MS + STOCK_HOLD_MS).toISOString(),
   });
 
-  assert.equal(totals.totalPaise, 24900 * 2 + 44900);
+  assert.equal(totals.totalPaise, 24900 * 2 + 44900 + 12000);
 
   const writes = db.commits[0].writes;
   const stockWrites = writes.filter((write) => write.update?.name.startsWith("products/"));

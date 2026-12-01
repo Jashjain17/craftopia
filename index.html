@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.gstatic.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Playfair+Display:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261203">
+  <link rel="stylesheet" href="css/styles.css?v=20261205">
 </head>
 <body>
   <div class="announcement">Welcome to the beautiful world of Resin Art</div>
@@ -226,12 +226,15 @@
       <div class="account-shell">
         <header class="account-topbar">
           <a class="account-brand" href="#browse" aria-label="Craftopia home">Craftopia</a>
-          <button class="icon-button" id="accountProfileButton" type="button" aria-label="Open profile">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-              <circle cx="12" cy="8" r="3.6"></circle>
-              <path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"></path>
-            </svg>
-          </button>
+          <div class="account-topbar-actions">
+            <button class="account-admin-button" id="adminLink" type="button" hidden>Admin</button>
+            <button class="icon-button" id="accountProfileButton" type="button" aria-label="Open profile">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="8" r="3.6"></circle>
+                <path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"></path>
+              </svg>
+            </button>
+          </div>
         </header>
 
         <h1 class="visually-hidden">Your account</h1>
@@ -254,7 +257,45 @@
         </footer>
       </div>
     </section>
+
+    <section class="admin-page" id="adminPage" hidden>
+      <div class="admin-shell">
+        <header class="admin-topbar">
+          <a class="admin-brand" href="#browse" aria-label="Craftopia home">Craftopia <span>Admin</span></a>
+          <a class="admin-back" href="#account">Back to account</a>
+        </header>
+        <div class="admin-heading">
+          <p class="admin-eyebrow">Store management</p>
+          <h1>Dashboard</h1>
+          <p class="admin-email" id="adminEmail"></p>
+        </div>
+        <nav class="admin-tabs" aria-label="Admin sections">
+          <button class="admin-tab is-active" type="button" data-admin-tab="products" aria-current="page">Products</button>
+          <button class="admin-tab" type="button" data-admin-tab="orders">Orders</button>
+        </nav>
+        <p class="admin-notice" id="adminNotice" role="status" hidden></p>
+        <div class="admin-content" id="adminContent"></div>
+      </div>
+    </section>
   </main>
+
+  <div class="invoice-modal" id="invoiceModal" hidden>
+    <div class="invoice-backdrop" data-invoice-close></div>
+    <section class="invoice-dialog" role="dialog" aria-modal="true" aria-labelledby="invoiceTitle">
+      <header class="invoice-head">
+        <div>
+          <p class="invoice-eyebrow">Craftopia</p>
+          <h2 id="invoiceTitle">Order invoice</h2>
+        </div>
+        <button class="invoice-close" type="button" id="invoiceClose" aria-label="Close invoice">×</button>
+      </header>
+      <div class="invoice-body" id="invoiceBody"></div>
+      <footer class="invoice-actions">
+        <button class="button button--outline" type="button" data-invoice-close>Close</button>
+        <button class="button button--solid" type="button" id="invoicePrint">Print invoice</button>
+      </footer>
+    </section>
+  </div>
 
   <footer class="site-footer">
     <div class="footer-inner">
@@ -286,6 +327,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-  <script type="module" src="js/app.js?v=20261204"></script>
+  <script type="module" src="js/app.js?v=20261205"></script>
 </body>
 </html>

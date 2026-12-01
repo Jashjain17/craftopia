@@ -1,11 +1,16 @@
 import { ApiError } from "./errors.js";
 
-// Temporary placeholders. Change these and the UI together before launch.
-export const SHIPPING_PAISE = 0;
-export const TAX_RATE = 0;
+export const FLAT_SHIPPING_PAISE = 12000;
+export const DEFAULT_GST_PERCENT = 0;
 export const CURRENCY = "INR";
 export const MAX_LINES = 25;
 export const MAX_QUANTITY = 99;
+
+export function normaliseGstPercent(value) {
+  const percent = Number(value);
+  if (!Number.isFinite(percent) || percent <= 0) return 0;
+  return Math.min(100, percent);
+}
 
 function badRequest(message, code = "invalid_request") {
   throw new ApiError(400, code, message);
@@ -98,7 +103,11 @@ export function validatePaymentVerificationBody(body) {
   return fields;
 }
 
-export function computeOrder(items, products) {
+export function computeOrder(items, products, options = {}) {
+  const shippingPaise = Number.isInteger(options.shippingPaise)
+    ? options.shippingPaise
+    : FLAT_SHIPPING_PAISE;
+  const gstPercent = normaliseGstPercent(options.gstPercent ?? options.gst);
   const productMap = new Map(products.map((product) => [product.id, product]));
   const lines = [];
   let subtotalPaise = 0;
@@ -157,8 +166,8 @@ export function computeOrder(items, products) {
     subtotalPaise += lineTotalPaise;
   }
 
-  const taxPaise = Math.round(subtotalPaise * TAX_RATE);
-  const totalPaise = subtotalPaise + SHIPPING_PAISE + taxPaise;
+  const taxPaise = Math.round(subtotalPaise * (gstPercent / 100));
+  const totalPaise = subtotalPaise + shippingPaise + taxPaise;
 
   if (!Number.isSafeInteger(totalPaise) || totalPaise <= 0) {
     throw new ApiError(400, "invalid_total", "The order amount is invalid.");
@@ -167,8 +176,9 @@ export function computeOrder(items, products) {
   return {
     items: lines,
     subtotalPaise,
-    shippingPaise: SHIPPING_PAISE,
+    shippingPaise,
     taxPaise,
+    gstPercent,
     totalPaise,
     currency: CURRENCY,
   };

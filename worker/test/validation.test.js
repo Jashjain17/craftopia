@@ -18,9 +18,22 @@ test("computes totals from trusted product prices and ignores client price field
   assert.equal(totals.items[0].unitPricePaise, 24900);
   assert.equal(totals.items[0].lineTotalPaise, 49800);
   assert.equal(totals.subtotalPaise, 49800);
-  assert.equal(totals.shippingPaise, 0);
+  assert.equal(totals.shippingPaise, 12000);
   assert.equal(totals.taxPaise, 0);
-  assert.equal(totals.totalPaise, 49800);
+  assert.equal(totals.totalPaise, 61800);
+});
+
+test("applies flat shipping and configurable GST", () => {
+  const totals = computeOrder(
+    [{ id: "ocean-keychain", quantity: 1 }],
+    [makeProduct()],
+    { gstPercent: 18 }
+  );
+
+  assert.equal(totals.shippingPaise, 12000);
+  assert.equal(totals.gstPercent, 18);
+  assert.equal(totals.taxPaise, 4482);
+  assert.equal(totals.totalPaise, 24900 + 12000 + 4482);
 });
 
 test("merges duplicate cart lines and enforces quantity limits", () => {
@@ -128,5 +141,5 @@ test("made-to-order products ignore stock and sold-out flags", () => {
 
   assert.equal(totals.items[0].madeToOrder, true);
   assert.equal(totals.items[0].lineTotalPaise, 74700);
-  assert.equal(totals.totalPaise, 74700);
+  assert.equal(totals.totalPaise, 86700);
 });

@@ -2,15 +2,22 @@ import { FirestoreRest, toFirestoreFields } from "./firestore.js";
 import { ApiError } from "./errors.js";
 import { getGoogleAccessToken } from "./google-auth.js";
 import { sha256Hex } from "./util.js";
-import { computeOrder } from "./validation.js";
+import { computeOrder, FLAT_SHIPPING_PAISE, normaliseGstPercent } from "./validation.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class Store {
-  constructor(db, { now = () => new Date().toISOString(), maxTransactionAttempts = 5 } = {}) {
+  constructor(db, {
+    now = () => new Date().toISOString(),
+    maxTransactionAttempts = 5,
+    shippingPaise = FLAT_SHIPPING_PAISE,
+    gstPercent = 0,
+  } = {}) {
     this.db = db;
     this.now = now;
     this.maxTransactionAttempts = maxTransactionAttempts;
+    this.shippingPaise = Number.isInteger(shippingPaise) ? shippingPaise : FLAT_SHIPPING_PAISE;
+    this.gstPercent = normaliseGstPercent(gstPercent);
   }
 
   /**
@@ -97,6 +104,44 @@ export class Store {
     return this.db.queryCollection("orders", "userId", uid, 50);
   }
 
+  listAllOrders() {
+    return this.db.listCollection("orders");
+  }
+
+  listProducts() {
+    return this.db.listCollection("products");
+  }
+
+  getProduct(productId) {
+    return this.db.getDocument(`products/${productId}`);
+  }
+
+  saveProduct(productId, data) {
+    return this.db.setDocument(`products/${productId}`, data);
+  }
+
+  updateProduct(productId, data, mask = Object.keys(data)) {
+    return this.db.updateDocument(`products/${productId}`, data, mask);
+  }
+
+  deleteProduct(productId) {
+    return this.db.deleteDocument(`products/${productId}`);
+  }
+
+  async deleteAccountData(userId, addressIds = []) {
+    const safeIds = Array.isArray(addressIds)
+      ? addressIds.filter((id) => typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id))
+      : [];
+
+    for (const addressId of safeIds) {
+      await this.db.deleteDocument(`users/${userId}/addresses/${addressId}`).catch(() => {});
+    }
+    await this.db.deleteDocument(`users/${userId}/cart/current`).catch(() => {});
+    await this.db.deleteDocument(`users/${userId}`).catch(() => {});
+
+    return { deleted: true };
+  }
+
   /**
    * Atomically: re-reads products, recalculates the order from server prices,
    * decrements each stocked product, and creates the pending order document.
@@ -116,7 +161,10 @@ export class Store {
   }) {
     return this.runTransaction(async (tx) => {
       const products = await tx.batchGet(items.map((item) => `products/${item.id}`));
-      const totals = computeOrder(items, products);
+      const totals = computeOrder(items, products, {
+        shippingPaise: this.shippingPaise,
+        gstPercent: this.gstPercent,
+      });
       const byId = new Map(products.map((product) => [product.id, product]));
       const reservedLines = totals.items.filter((line) => !line.madeToOrder);
 
@@ -134,6 +182,7 @@ export class Store {
         subtotalPaise: totals.subtotalPaise,
         shippingPaise: totals.shippingPaise,
         taxPaise: totals.taxPaise,
+        gstPercent: this.gstPercent,
         totalPaise: totals.totalPaise,
         currency: totals.currency,
         shippingAddress,
@@ -301,5 +350,7 @@ export async function createStore(env, deps = {}) {
       const nowMs = typeof deps.now === "function" ? deps.now() : Date.now();
       return new Date(nowMs).toISOString();
     },
+    shippingPaise: FLAT_SHIPPING_PAISE,
+    gstPercent: normaliseGstPercent(env.GST_PERCENT),
   });
 }

@@ -95,8 +95,8 @@ test("creates an order from server prices and ignores tampered client prices", a
 
   assert.equal(response.status, 201);
   const data = await response.json();
-  assert.equal(data.amountPaise, 49800);
-  assert.equal(store.state.createdOrders[0].data.totalPaise, 49800);
+  assert.equal(data.amountPaise, 61800);
+  assert.equal(store.state.createdOrders[0].data.totalPaise, 61800);
   assert.equal(store.state.createdOrders[0].data.items[0].unitPricePaise, 24900);
 });
 

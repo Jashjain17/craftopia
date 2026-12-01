@@ -95,10 +95,12 @@ Checkout requires Google sign-in. The cart's **Check out** button sends the user
 - The Worker reads prices **and stock** from Firestore and, in **one read-write Firestore transaction**, recalculates subtotal/total in paise, decrements `stock` for every stocked line, and creates the `pending_payment` order. Made-to-order lines are skipped. If any stocked line cannot be covered, nothing is written and checkout fails with `out_of_stock`
 - A pending order holds its stock for **15 minutes**. If no payment is captured in that window, the cron-triggered stock sweep returns the units to the catalogue and marks the order `expired`. Orders made only of made-to-order lines get no `stockReleaseAt` field at all, so the sweep never touches them
 - If Razorpay order creation (or persisting its id) fails, the hold is released immediately and the order is marked `payment_failed`
-- Shipping and tax are explicit **₹0 temporary placeholders** in the UI and backend
+- Shipping is a flat **₹120** on every order, enforced by `Store.reserveOrder` / `computeOrder`; the cart drawer, cart, checkout, invoice, and server totals all show it
+- GST is configured with `GST_PERCENT` in `worker/wrangler.toml` (default `"0"`). At `"0"` the UI shows `₹0 · Inclusive / not applicable`; `"5"` or `"18"` makes the Worker calculate GST on the goods subtotal and display a real tax line. `GET /health` publishes `shippingPaise` and `gstPercent` so the browser displays the same values the server charges
+- Every product page, checkout summary, post-payment confirmation, order card, and invoice says **“Ships & delivers within 15 days”**
 - The client never marks an order paid. It calls `/checkout/verify`; the Worker verifies the Razorpay signature and fetches the captured payment from Razorpay. The webhook is the asynchronous authority
 - The cart is cleared only after the server confirms a paid order. The client clears its in-memory cart only after `/orders/:id` or `/checkout/verify` reports `paid`
-- The Orders tab loads only the signed-in user's orders from the authenticated Worker endpoint
+- The Orders tab loads the signed-in user's orders from the authenticated Worker endpoint and subscribes to the owner-readable Firestore order documents, so admin fulfilment changes appear live. Each order card shows the fulfilment status, tracking number, the 15-day delivery notice, and a **View invoice** button (printable invoice with items, address, shipping, GST, and total)
 - Client-supplied prices, totals, and statuses are ignored. Firestore rules deny all client writes to `orders` and `products`
 - If a capture arrives after the 15-minute hold expired, the payment is still honoured (the money is real) but the order is flagged `stockConflict: true` for manual stock reconciliation. Refunds and cancellations do not restock automatically
 - App Check can be enforced on `/checkout/*` and `/orders*`; when enabled, requests without a valid Firebase App Check token are rejected with `app_check_required`
@@ -168,8 +170,8 @@ The profile icon in the header opens `#account`:
 
 - **Signed out:** a Continue with Google button, the newsletter checkbox, and the terms note
 - **Signed in:** a minimal account dashboard with its own header and policy footer
-  - **Orders** (default): a Welcome / Ready to shop? card with a product collage, a **Shop now** button that returns to Browse, and the user's recent orders loaded from the Worker
-  - **Profile:** Contact (real Google email), Addresses (add/remove), Sign out, and Sign out of all devices
+  - **Orders** (default): a Welcome / Ready to shop? card with a product collage, a **Shop now** button that returns to Browse, the user's recent orders (live), fulfilment/tracking, 15-day delivery, and printable invoices
+  - **Profile:** Contact (real Google email), Addresses (add/remove), Delete account, Sign out, and Sign out of all devices
   - The top-right profile icon jumps straight to the Profile tab
 - New Google users get a Firebase Auth user record automatically on first sign-in
 - The app also writes a profile document to Firestore (`users/{uid}`) on sign-in
@@ -177,11 +179,21 @@ The profile icon in the header opens `#account`:
 - The sign-in newsletter checkbox is saved locally in `localStorage` (`craftopia-newsletter`) only — no mailing-list integration
 - Addresses are stored in Firestore (`users/{uid}/addresses`) and load when the account page opens
 - Signed-in carts and special instructions are stored in Firestore (`users/{uid}/cart/current`); guest carts remain in `localStorage` and merge into the account’s cart at sign-in
-- Firestore data is read on sign-in/account open, not live-streamed; another device sees changes after refreshing or reopening
+- Products are live-streamed from Firestore (with `js/products.js` as an offline fallback) and order documents are live for the signed-in owner; profile/address data loads on sign-in/account open
 - The contact email is managed by Google; Edit shows an explanatory note instead of allowing an email change
+- **Delete account** asks for confirmation, calls the authenticated `DELETE /account` Worker route to remove the profile, saved addresses, and cart documents, then signs out. Historical orders are retained for fulfilment/tax and the Firebase Auth user is not deleted, so signing in again creates a fresh profile
 - **Sign out of all devices** is UI-only for now: revoking every refresh token requires Firebase Admin on a trusted backend. **Sign out** ends the current browser session
 - Footer policy links open in-app modals with Craftopia-specific copy (refund, shipping, privacy, terms, legal notice, contact); have the wording reviewed before launch
 - The public client config lives in [`js/firebase-config.js`](js/firebase-config.js). It is safe for browser code; never add an Admin SDK/service-account key there
+
+### Admin dashboard (`#admin`)
+
+Set `ADMIN_EMAILS` in [`worker/wrangler.toml`](worker/wrangler.toml) to a comma-separated list (currently `gangwaljash17@gmail.com`). The list is server-side only; the browser calls `GET /admin/me` after sign-in and shows the **Admin** button in the account header only when the authenticated email matches. Direct visits to `#admin` are checked by the Worker again.
+
+- **Products** — add a product with title, category, sub-category, ₹ price, description, image URLs, and either **Made to order** or **Fixed stock quantity**; edit price/stock/mode; delete from live Firestore. Admin-created products are marked `source: "admin"` so the seed script preserves them
+- **Orders** — newest first, with customer name, phone, full address, items, payment status, and a fulfilment dropdown (`Processing / Crafting`, `Shipped`, `Delivered`) plus a tracking input. Saves to Firestore; the customer's Orders tab updates live
+- Every admin endpoint (`GET /admin/products`, `POST/PATCH/DELETE /admin/products…`, `GET /admin/orders`, `PATCH /admin/orders/:id/fulfillment`) requires a valid ID token whose email is in `ADMIN_EMAILS`
+- Storefront products are live-streamed: an admin add/edit/delete appears without a page reload. `js/products.js` remains the offline fallback for the four built-in magazines
 
 **Test locally**
 
@@ -223,6 +235,15 @@ Endpoints:
 | POST | `/webhooks/razorpay` | Razorpay signature | Idempotent `payment.captured` / `payment.failed` processing |
 | GET | `/orders` | Firebase ID token | List only the caller's orders |
 | GET | `/orders/:id` | Firebase ID token | Read only the caller's order |
+| GET | `/health` | Public | Service status plus `shippingPaise` and `gstPercent` |
+| GET | `/admin/me` | Firebase ID token | Whether the caller's email is in `ADMIN_EMAILS` |
+| GET | `/admin/products` | Admin ID token | List every product |
+| POST | `/admin/products` | Admin ID token | Create a product |
+| PATCH | `/admin/products/:id` | Admin ID token | Edit price/stock/mode/details |
+| DELETE | `/admin/products/:id` | Admin ID token | Delete a product |
+| GET | `/admin/orders` | Admin ID token | List all orders, newest first |
+| PATCH | `/admin/orders/:id/fulfillment` | Admin ID token | Save fulfilment status + tracking |
+| DELETE | `/account` | Firebase ID token | Delete the caller's profile, addresses, and cart; signs out client-side |
 
 Security properties:
 - Firebase ID tokens are verified against Google's JWKS in the Worker
@@ -302,7 +323,7 @@ Alternatively set `FIREBASE_SERVICE_ACCOUNT_JSON` in the environment. This is no
 - **Provider failure** — if the Razorpay order cannot be created, the hold is released immediately and the order becomes `payment_failed`.
 - **Late capture** — if a payment is captured after the hold expired, the order is still marked paid and `stockConflict: true` is recorded for manual reconciliation.
 
-The catalogue contains four made-to-order magazines, all seeded with no stock field. The seed removes any non-magazine or legacy demo product documents from Firestore.
+The built-in catalogue contains four made-to-order magazines, all seeded with no stock field. The seed removes legacy/demo product documents but preserves products created by the admin dashboard (`source: "admin"`).
 
 `wrangler dev` only runs scheduled handlers with `--test-scheduled`. Trigger the sweep locally with:
 
@@ -332,7 +353,7 @@ cd /home/jash/resin_art/worker
 npm test
 ```
 
-Current suite: **56 tests passing** (55 cases; Node also counts `test/helpers.js` as a file-level pass), covering server-price calculation, tampered prices, unauthenticated checkout, forged/invalid signatures, duplicate webhooks, failed payments, unauthorized order access, rate limiting, CORS, Firebase token verification, Firestore value encoding, atomic stock reservation and release, the 15-minute expiry sweep, Firestore transaction retries, transactional payment-event idempotency, made-to-order stock bypass, paid-order `salesCount` increments, and App Check token verification/enforcement. These tests use mocked Firestore/Razorpay/Google endpoints. **They do not prove a live Razorpay/Google integration works; that requires test keys and a deployed or tunneled Worker.**
+Current suite: **57 tests passing** (56 cases; Node also counts `test/helpers.js` as a file-level pass), covering server-price calculation, tampered prices, unauthenticated checkout, forged/invalid signatures, duplicate webhooks, failed payments, unauthorized order access, rate limiting, CORS, Firebase token verification, Firestore value encoding, atomic stock reservation and release, the 15-minute expiry sweep, Firestore transaction retries, transactional payment-event idempotency, made-to-order stock bypass, flat shipping + configurable GST, paid-order `salesCount` increments, and App Check token verification/enforcement. These tests use mocked Firestore/Razorpay/Google endpoints. **They do not prove a live Razorpay/Google integration works; that requires test keys and a deployed or tunneled Worker.**
 
 ### Free-tier limits and limitations
 
@@ -342,10 +363,10 @@ Current suite: **56 tests passing** (55 cases; Node also counts `test/helpers.js
 - Rate limiting is per isolate, not globally coordinated. Production-grade distributed limits need paid Durable Objects/WAF or a durable external limiter.
 - Stock is decremented when an order is created and released 15 minutes later if it is still unpaid. The cron sweep runs every minute and releases at most **5 expired holds per run** (to stay inside the Worker's 50-subrequest limit), so a large backlog drains over a few minutes. Refunds/cancellations do not restock automatically.
 - The cron trigger requires a deployed Worker (or `wrangler dev --test-scheduled`) to run; abandoned orders keep their hold until it does.
-- Orders are not real-time across devices; the Orders tab loads when opened.
+- Products and the signed-in user's orders are live across devices; profile/address/cart data still load on sign-in or account open.
 - Abandoned checkouts leave pending orders; there is no cancel/expiry job yet.
-- No refunds, invoices, shipping-carrier integration, or custom emails.
-- No deployment has been performed. Razorpay remains in test mode.
+- No refunds, shipping-carrier integration, or custom emails; invoices are printable from each order card.
+- The Worker and Vercel storefront are deployed. Razorpay remains in test mode until live keys are set.
 
 **Expected costs:** Cloudflare Workers Free ₹0; Firestore within Spark quotas ₹0; Razorpay test mode ₹0. Production Razorpay charges transaction fees (plus applicable taxes); we have not enabled production. No Firebase Blaze or paid Cloudflare plan is used.
 
@@ -375,7 +396,8 @@ No passwords are stored (Google handles authentication), and card details must n
 ```
 products/{productId}
   name, pricePaise, category, subCategory, subSlug, addedAt, soldOut, stock,
-  madeToOrder, salesCount, description, image, images, art, palette, active
+  madeToOrder, salesCount, description, image, images, art, palette, active,
+  source? ("admin" is preserved by the seed), createdAt, updatedAt
 
 users/{uid}
   email, displayName, photoURL, createdAt, updatedAt
@@ -388,11 +410,12 @@ users/{uid}/cart/current
 
 orders/{orderId}
   userId, email, items: [{ productId, name, unitPricePaise, quantity, lineTotalPaise, madeToOrder }],
-  subtotalPaise, shippingPaise, taxPaise, totalPaise, currency,
+  subtotalPaise, shippingPaise, taxPaise, gstPercent, totalPaise, currency,
   shippingAddress, note, status, paymentProvider, razorpayOrderId,
   razorpayPaymentId, failureCode?,
+  fulfillmentStatus ("processing" | "shipped" | "delivered"), trackingNumber,
   stockReserved, stockReleased, stockReleaseAt, stockReleasedAt?, stockConflict?,
-  createdAt, updatedAt, paidAt?
+  createdAt, updatedAt, paidAt?, deliveredAt?
 
 orderEvents/{eventHash}   // Worker-only idempotency records
 ```
@@ -419,7 +442,7 @@ The included rules allow public read of `products`; a signed-in user to read/wri
 - **Admin and payment fields are never client-writable.** `products` (price, stock, `active`, `soldOut`) and `orders` (status, totals, stock, Razorpay ids) reject every client write; the Worker's service account bypasses rules. Profile writes cannot add `role`/`isAdmin`-style fields, and the profile email must match the verified Google token when present.
 - Carts can only be written at `users/{uid}/cart/current`, and only the Worker (service account) can delete them.
 
-The Worker uses a service account, which bypasses rules, for order creation, stock updates, and payment updates. App Check enforcement is available (see below) and recommended before launch.
+The Worker uses a service account, which bypasses rules, for order creation, stock updates, payment updates, admin product/order operations, and account deletion. App Check enforcement is available (see below) and recommended before launch.
 
 Orders are created and updated only by the Worker; do not add client order writes.
 
@@ -427,10 +450,10 @@ Orders are created and updated only by the Worker; do not add client order write
 
 The following are intentionally not implemented yet:
 
-- Live payment mode: Razorpay remains in test mode; no deployment has been performed
+- Live payment mode: Razorpay remains in test mode until live keys are set
 - Automatic restocking on refunds/cancellations (stock is only returned by the 15-minute unpaid-order sweep, or manually)
-- Abandoned-order cancellation/expiry, refunds, invoices, and custom order emails
-- Live cross-device listeners for cart/address/orders; data loads on sign-in/account open or refresh
+- Abandoned-order cancellation/expiry, refunds, and custom order emails
+- Live cross-device listeners for profile/address/cart data; products and orders are live
 - Distributed rate limiting; the free Worker limiter is per isolate
 - All-device sign-out (needs a backend) and contact email editing (Google-managed)
 - Email/password or providers other than Google
