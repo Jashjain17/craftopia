@@ -84,6 +84,7 @@ The `Website/` folder holds four sets of sample page images. **Each folder is on
 - Every magazine is `madeToOrder: true`: no stock field, never sold out, never decremented, and no 15-minute hold.
 - Shareable URLs: `?category=magazines`, `?category=magazines&sub=<slug>`, and `?product=<product-id>` (e.g. `?product=mothers-day-magazine`).
 - The product page shows the gallery, `Magazines · <sub-category>`, the price in ₹, quantity, Add to cart, Buy it now, the full description with a "How to customise" callout, and a Share button that copies the product URL and shows a "Link copied!" toast.
+- A **You might also like** section below the product shows up to four available products ranked by same sub-category, same category, name/category token overlap, price band, made-to-order match, and sales. It excludes the current product and sold-out items; it is content-based and does not collect customer behaviour.
 - The seed script removes the legacy `*-magazine-edition-*` documents (one per sample image) and carries their `salesCount` forward to the consolidated product.
 - The magazine products live in the same `products` collection; the Worker treats them as made-to-order automatically.
 

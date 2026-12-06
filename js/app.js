@@ -204,6 +204,7 @@ if (APP_CHECK_CONFIGURED) {
   const collectionSection = document.getElementById("collectionSection");
   const productPage = document.getElementById("productPage");
   const productDetail = document.getElementById("productDetail");
+  const relatedProducts = document.getElementById("relatedProducts");
   const cartPage = document.getElementById("cartPage");
   const cartContent = document.getElementById("cartContent");
   const cartTitle = document.getElementById("cartTitle");
@@ -590,21 +591,6 @@ if (APP_CHECK_CONFIGURED) {
 
         ${productDescriptionHTML(product.description)}
 
-        ${
-          product.madeToOrder
-            ? ""
-            : `<div class="pickup">
-          <svg class="pickup-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M2.5 8.5 6 12l7.5-8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path>
-          </svg>
-          <div class="pickup-copy">
-            <p class="pickup-title">Pickup available at <strong>Craftopia Studio</strong></p>
-            <p class="pickup-meta">Usually ready in 1 hour</p>
-            <button class="text-link" type="button" title="Store details coming soon">View store information</button>
-          </div>
-        </div>`
-        }
-
         <button class="share-button" type="button" data-action="share" aria-label="Share this product">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 16V4"></path>
@@ -892,6 +878,13 @@ if (APP_CHECK_CONFIGURED) {
     cartSyncPending = false;
     updateCartBadge();
     render();
+    if (currentProduct && !productPage.hidden) {
+      const updatedCurrent = PRODUCTS.find((entry) => entry.id === currentProduct.id);
+      if (updatedCurrent) {
+        currentProduct = updatedCurrent;
+        renderRelatedProducts(updatedCurrent);
+      }
+    }
     if (!cartPage.hidden) renderCart();
     if (!checkoutPage.hidden) renderCheckout();
     if (!accountPage.hidden) renderAccountContent();
@@ -1080,10 +1073,68 @@ if (APP_CHECK_CONFIGURED) {
 
     document.title = `${product.name} — Craftopia`;
     setProductSeo(product);
+    renderRelatedProducts(product);
     window.scrollTo({ top: 0, behavior: "auto" });
 
     const title = document.getElementById("productTitle");
     if (title) title.focus({ preventScroll: true });
+  }
+
+  function recommendationTokens(product) {
+    const stopWords = new Set(["the", "and", "for", "with", "from", "this", "that", "your", "you", "our", "a", "an", "of", "to", "in", "on"]);
+    return String(`${product.name || ""} ${product.category || ""} ${product.subCategory || ""}`)
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((word) => word.length > 2 && !stopWords.has(word));
+  }
+
+  function relatedProductsFor(product) {
+    const currentTokens = new Set(recommendationTokens(product));
+    return PRODUCTS
+      .filter((candidate) => candidate.id !== product.id && !candidate.soldOut)
+      .map((candidate) => {
+        let score = 0;
+        if (candidate.subCategory && candidate.subCategory === product.subCategory) score += 120;
+        if (candidate.category === product.category) score += 55;
+        const overlap = new Set(recommendationTokens(candidate).filter((word) => currentTokens.has(word))).size;
+        score += overlap * 14;
+        const priceRatio = Math.abs(candidate.price - product.price) / Math.max(product.price, 1);
+        if (priceRatio <= 0.15) score += 18;
+        else if (priceRatio <= 0.35) score += 8;
+        if (candidate.madeToOrder === product.madeToOrder) score += 5;
+        score += Math.min(Number(candidate.salesCount) || 0, 10);
+        return { candidate, score, tie: hashString(`${product.id}:${candidate.id}`) };
+      })
+      .sort((a, b) => b.score - a.score || a.tie - b.tie)
+      .slice(0, 4)
+      .map((entry) => entry.candidate);
+  }
+
+  function renderRelatedProducts(product) {
+    if (!relatedProducts || !product) return;
+    const related = relatedProductsFor(product);
+    if (related.length < 2) {
+      relatedProducts.hidden = true;
+      relatedProducts.innerHTML = "";
+      return;
+    }
+
+    const category = product.category
+      ? `?category=${encodeURIComponent(categorySlug(product.category))}`
+      : "#browse";
+    relatedProducts.hidden = false;
+    relatedProducts.innerHTML = `
+      <div class="related-head">
+        <div>
+          <p class="related-eyebrow">More from Craftopia</p>
+          <h2 class="related-title" id="relatedProductsTitle">You might also like</h2>
+        </div>
+        <a class="related-link" href="${category}">View all</a>
+      </div>
+      <div class="related-grid">
+        ${related.map(productCard).join("")}
+      </div>
+    `;
   }
 
   function productFromHash() {
