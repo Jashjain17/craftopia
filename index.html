@@ -26,7 +26,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.gstatic.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Playfair+Display:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261208">
+  <link rel="stylesheet" href="css/styles.css?v=20261209">
 </head>
 <body>
   <div class="announcement">Welcome to the beautiful world of Resin Art</div>
@@ -337,7 +337,14 @@
           </label>
           <label class="admin-form-wide">Stock quantity<input name="stock" id="adminEditStock" type="number" min="0" step="1" disabled></label>
           <label class="admin-form-wide">Description<textarea name="description" rows="4" maxlength="4000"></textarea></label>
-          <label class="admin-form-wide">Image URLs <span class="admin-hint">One per line — first image is the cover</span><textarea name="images" rows="4" maxlength="12000"></textarea></label>
+          <label class="admin-form-wide">Image URLs <span class="admin-hint">One per line — first image is the cover</span><textarea id="adminEditImages" name="images" rows="4" maxlength="12000"></textarea></label>
+          <div class="admin-form-wide admin-image-upload-row">
+            <label class="admin-upload-button">
+              <input type="file" accept="image/*" multiple data-admin-upload>
+              <span>Upload Images from Computer</span>
+            </label>
+            <span class="admin-upload-status" data-admin-upload-status>No images uploaded yet.</span>
+          </div>
           <div class="admin-form-wide admin-image-preview" id="adminEditImagePreview"></div>
           <p class="admin-form-wide admin-hint">Google Drive share links are converted automatically when the file is shared as “Anyone with the link”. Google Photos share pages and incomplete Cloudinary URLs cannot be shown as images; use a direct image URL instead.</p>
         </div>
@@ -380,6 +387,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-  <script type="module" src="js/app.js?v=20261208"></script>
+  <script type="module" src="js/app.js?v=20261209"></script>
 </body>
 </html>

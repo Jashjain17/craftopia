@@ -5659,3 +5659,132 @@ body.admin-modal-open {
     padding-right: 16px;
   }
 }
+
+/* ---------- Cloudinary uploads and image thumbnails ---------- */
+.admin-image-upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.admin-upload-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid var(--ink);
+  background: #fff;
+  color: var(--ink);
+  font-size: 11.5px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.admin-upload-button:hover {
+  background: var(--ink);
+  color: #fff;
+}
+
+.admin-upload-button input[type="file"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.admin-uploading .admin-upload-button {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.admin-upload-status {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.admin-upload-status.is-uploading {
+  color: var(--navy);
+}
+
+.admin-upload-status.is-success {
+  color: #2e5c35;
+}
+
+.admin-upload-status.is-error {
+  color: #a12d2d;
+}
+
+.admin-image-preview-grid figure {
+  position: relative;
+}
+
+.admin-image-controls {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 4px;
+  pointer-events: none;
+}
+
+.admin-image-controls > * {
+  pointer-events: auto;
+}
+
+.admin-image-controls button {
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.admin-image-controls [data-admin-image-action="remove"] {
+  align-self: flex-end;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  background: rgba(18, 18, 16, 0.72);
+  color: #fff;
+  font-size: 15px;
+  line-height: 23px;
+  padding: 0;
+}
+
+.admin-image-controls [data-admin-image-action="cover"] {
+  padding: 4px 6px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-size: 8.5px;
+  line-height: 1.2;
+}
+
+.admin-image-cover {
+  padding: 3px 6px;
+  background: #2e5c35;
+  color: #fff;
+  font-size: 8.5px;
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.admin-image-preview-grid figcaption {
+  background: rgba(255, 255, 255, 0.94);
+}
+
+@media (max-width: 600px) {
+  .admin-image-upload-row {
+    align-items: stretch;
+  }
+
+  .admin-upload-button {
+    width: 100%;
+  }
+}

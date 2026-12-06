@@ -2948,6 +2948,103 @@ if (APP_CHECK_CONFIGURED) {
     )].slice(0, 20);
   }
 
+  const CLOUDINARY_CLOUD_NAME = "w21tmmau";
+  const CLOUDINARY_UPLOAD_PRESET = "products";
+  const CLOUDINARY_UPLOAD_URL = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`;
+
+  function setAdminUploadStatus(form, message, state = "") {
+    const status = form?.querySelector("[data-admin-upload-status]");
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle("is-error", state === "error");
+    status.classList.toggle("is-success", state === "success");
+    status.classList.toggle("is-uploading", state === "uploading");
+  }
+
+  function uploadCloudinaryImage(file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", CLOUDINARY_UPLOAD_URL);
+      xhr.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable && typeof onProgress === "function") {
+          onProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      });
+      xhr.onload = () => {
+        let data = null;
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          data = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && data?.secure_url) {
+          resolve(String(data.secure_url));
+          return;
+        }
+        reject(new Error(data?.error?.message || `Cloudinary upload failed (HTTP ${xhr.status}).`));
+      };
+      xhr.onerror = () => reject(new Error("Could not reach Cloudinary. Check your connection and try again."));
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("upload_preset", CLOUDINARY_UPLOAD_PRESET);
+      xhr.send(formData);
+    });
+  }
+
+  async function handleAdminImageUploads(input) {
+    const form = input.closest("form");
+    const textarea = form?.querySelector('textarea[name="images"]');
+    const preview = form?.querySelector(".admin-image-preview");
+    if (!form || !textarea) return;
+
+    const files = Array.from(input.files || []).filter((file) => file.type.startsWith("image/"));
+    if (!files.length) {
+      setAdminUploadStatus(form, "Choose an image file (JPG, PNG, WebP, etc.).", "error");
+      input.value = "";
+      return;
+    }
+
+    input.disabled = true;
+    form.classList.add("admin-uploading");
+    let images = normaliseAdminImageUrls(textarea.value);
+    let uploaded = 0;
+    const failures = [];
+
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const label = `Uploading ${index + 1}/${files.length}: ${file.name}`;
+      setAdminUploadStatus(form, `${label} — 0%`, "uploading");
+      try {
+        const url = await uploadCloudinaryImage(file, (percent) => {
+          setAdminUploadStatus(form, `${label} — ${percent}%`, "uploading");
+        });
+        images = [...images.filter((image) => image !== url), url];
+        textarea.value = images.join("\n");
+        updateAdminImagePreview(preview, images);
+        uploaded += 1;
+      } catch (error) {
+        failures.push(`${file.name}: ${error.message}`);
+      }
+    }
+
+    form.classList.remove("admin-uploading");
+    input.disabled = false;
+    input.value = "";
+    if (failures.length) {
+      setAdminUploadStatus(
+        form,
+        `${uploaded} uploaded; ${failures.length} failed. ${failures[0]}${failures.length > 1 ? " Check the other files too." : ""}`,
+        "error"
+      );
+    } else {
+      setAdminUploadStatus(
+        form,
+        `${uploaded} image${uploaded === 1 ? "" : "s"} uploaded. Set a cover or remove any you do not want, then save.`,
+        "success"
+      );
+    }
+  }
+
   function adminProductImages(product) {
     if (Array.isArray(product.images) && product.images.length) {
       return product.images.map(String).filter(Boolean);
@@ -2976,14 +3073,20 @@ if (APP_CHECK_CONFIGURED) {
     }
     return `
       <div class="admin-image-preview-grid">
-        ${urls.slice(0, 8).map((url, index) => `
-          <figure>
+        ${urls.slice(0, 20).map((url, index) => `
+          <figure data-image-url="${escapeHtml(url)}">
             <img src="${escapeHtml(url)}" alt="" loading="lazy">
             <figcaption>${index === 0 ? "Cover" : `Image ${index + 1}`}</figcaption>
+            <div class="admin-image-controls">
+              ${index === 0
+                ? '<span class="admin-image-cover">Cover</span>'
+                : '<button type="button" data-admin-image-action="cover">Set cover</button>'}
+              <button type="button" data-admin-image-action="remove" aria-label="Remove image">×</button>
+            </div>
           </figure>
         `).join("")}
       </div>
-      <p class="admin-hint">${urls.length} image${urls.length === 1 ? "" : "s"}. The first image is the cover. Google Drive files must be shared as “Anyone with the link”.</p>
+      <p class="admin-hint">${urls.length} image${urls.length === 1 ? "" : "s"}. The first image is the cover. Use the buttons on a thumbnail to remove it or make it the cover before saving.</p>
       ${warnings.join("")}
     `;
   }
@@ -3118,6 +3221,7 @@ if (APP_CHECK_CONFIGURED) {
       adminEditError.textContent = "";
     }
     updateAdminImagePreview(adminEditImagePreview, images);
+    setAdminUploadStatus(form, `${images.length} image${images.length === 1 ? "" : "s"} attached.`);
     adminProductEditModal.hidden = false;
     document.body.classList.add("admin-modal-open");
     form.elements.namedItem("name").focus();
@@ -3209,7 +3313,14 @@ if (APP_CHECK_CONFIGURED) {
             </label>
             <label class="admin-form-wide">Stock quantity<input name="stock" id="adminProductStock" type="number" min="0" step="1" value="0" disabled></label>
             <label class="admin-form-wide">Description<textarea name="description" rows="3" maxlength="4000"></textarea></label>
-            <label class="admin-form-wide">Image URLs <span class="admin-hint">One per line. Google Drive share links are converted automatically.</span><textarea name="images" rows="3" placeholder="https://…/image.jpg"></textarea></label>
+            <label class="admin-form-wide">Image URLs <span class="admin-hint">You can paste URLs or upload files below. Google Drive share links are converted automatically.</span><textarea id="adminProductImages" name="images" rows="3" placeholder="https://…/image.jpg"></textarea></label>
+            <div class="admin-form-wide admin-image-upload-row">
+              <label class="admin-upload-button">
+                <input type="file" accept="image/*" multiple data-admin-upload>
+                <span>Upload Images from Computer</span>
+              </label>
+              <span class="admin-upload-status" data-admin-upload-status>No images uploaded yet.</span>
+            </div>
             <div class="admin-form-wide admin-image-preview" id="adminImagePreview">${adminImagePreviewHTML("")}</div>
           </div>
           <div class="admin-form-actions">
@@ -4340,6 +4451,46 @@ if (APP_CHECK_CONFIGURED) {
     host.classList.add("image-missing");
   }, true);
 
+  document.addEventListener("change", (event) => {
+    const input = event.target.closest("[data-admin-upload]");
+    if (!input) return;
+    handleAdminImageUploads(input);
+  });
+
+  document.addEventListener("click", (event) => {
+    const actionButton = event.target.closest("[data-admin-image-action]");
+    if (!actionButton) return;
+    event.preventDefault();
+    const figure = actionButton.closest("figure[data-image-url]");
+    const url = figure?.dataset.imageUrl;
+    if (!figure || !url) return;
+
+    const form = figure.closest("form");
+    const row = figure.closest("[data-product-id]");
+    const textarea = form
+      ? form.querySelector('textarea[name="images"]')
+      : row?.querySelector("[data-admin-images]");
+    const preview = form
+      ? form.querySelector(".admin-image-preview")
+      : row?.querySelector("[data-admin-image-preview]");
+    if (!textarea) return;
+
+    let images = normaliseAdminImageUrls(textarea.value);
+    if (actionButton.dataset.adminImageAction === "remove") {
+      images = images.filter((image) => image !== url);
+    } else if (actionButton.dataset.adminImageAction === "cover") {
+      images = [url, ...images.filter((image) => image !== url)];
+    }
+    textarea.value = images.join("\n");
+    updateAdminImagePreview(preview, images);
+    if (form) {
+      setAdminUploadStatus(
+        form,
+        `${images.length} image${images.length === 1 ? "" : "s"} attached. Save to apply.`
+      );
+    }
+  });
+
   if (adminProductEditModal) {
     adminProductEditModal.addEventListener("click", (event) => {
       if (event.target.closest("[data-admin-edit-close]") || event.target === adminProductEditModal) {
@@ -4560,6 +4711,7 @@ if (APP_CHECK_CONFIGURED) {
           stockInput.disabled = true;
         }
         updateAdminImagePreview(document.getElementById("adminImagePreview"), "");
+        setAdminUploadStatus(form, "No images uploaded yet.");
         adminNotice = "Product added to Firestore.";
         await loadAdminData();
       } catch (error) {
