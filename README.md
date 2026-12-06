@@ -96,11 +96,11 @@ Checkout requires Google sign-in. The cart's **Check out** button sends the user
 - A pending order holds its stock for **15 minutes**. If no payment is captured in that window, the cron-triggered stock sweep returns the units to the catalogue and marks the order `expired`. Orders made only of made-to-order lines get no `stockReleaseAt` field at all, so the sweep never touches them
 - If Razorpay order creation (or persisting its id) fails, the hold is released immediately and the order is marked `payment_failed`
 - Shipping is a flat **₹120** on every order, enforced by `Store.reserveOrder` / `computeOrder`; the cart drawer, cart, checkout, invoice, and server totals all show it
-- GST is configured with `GST_PERCENT` in `worker/wrangler.toml` (default `"0"`). At `"0"` the UI shows `₹0 · Inclusive / not applicable`; `"5"` or `"18"` makes the Worker calculate GST on the goods subtotal and display a real tax line. `GET /health` publishes `shippingPaise` and `gstPercent` so the browser displays the same values the server charges
+- No GST/tax line is shown anywhere in the storefront, cart, checkout, invoice, or order cards until the business has a GSTIN. `GST_PERCENT` stays at `"0"` in `worker/wrangler.toml`, so the server total is exactly **subtotal + ₹120 shipping**. The GST calculation remains in the backend for future use, but the customer bill shows only Subtotal, Shipping, and Total.
 - Every product page, checkout summary, post-payment confirmation, order card, and invoice says **“Ships & delivers within 15 days”**
 - The client never marks an order paid. It calls `/checkout/verify`; the Worker verifies the Razorpay signature and fetches the captured payment from Razorpay. The webhook is the asynchronous authority
 - The cart is cleared only after the server confirms a paid order. The client clears its in-memory cart only after `/orders/:id` or `/checkout/verify` reports `paid`
-- The Orders tab loads the signed-in user's orders from the authenticated Worker endpoint and subscribes to the owner-readable Firestore order documents, so admin fulfilment changes appear live. Each order card shows the fulfilment status, tracking number, the 15-day delivery notice, and a **View invoice** button (printable invoice with items, address, shipping, GST, and total)
+- The Orders tab loads the signed-in user's orders from the authenticated Worker endpoint and subscribes to the owner-readable Firestore order documents, so admin fulfilment changes appear live. Each order card shows the fulfilment status, tracking number, the 15-day delivery notice, and a **View invoice** button (printable invoice with items, address, shipping, and total)
 - Client-supplied prices, totals, and statuses are ignored. Firestore rules deny all client writes to `orders` and `products`
 - If a capture arrives after the 15-minute hold expired, the payment is still honoured (the money is real) but the order is flagged `stockConflict: true` for manual stock reconciliation. Refunds and cancellations do not restock automatically
 - App Check can be enforced on `/checkout/*` and `/orders*`; when enabled, requests without a valid Firebase App Check token are rejected with `app_check_required`
@@ -188,10 +188,11 @@ The profile icon in the header opens `#account`:
 
 ### Admin dashboard (`#admin`)
 
-Set `ADMIN_EMAILS` in [`worker/wrangler.toml`](worker/wrangler.toml) to a comma-separated list (currently `gangwaljash17@gmail.com`). The list is server-side only; the browser calls `GET /admin/me` after sign-in and shows the **Admin** button in the account header only when the authenticated email matches. Direct visits to `#admin` are checked by the Worker again.
+Set `ADMIN_EMAILS` in [`worker/wrangler.toml`](worker/wrangler.toml) to a comma-separated list (currently `gangwaljash17@gmail.com,craftopia2307@gmail.com`). The list is server-side only; the browser calls `GET /admin/me` after sign-in and shows the **Admin** button in the account header only when the authenticated email matches. Direct visits to `#admin` are checked by the Worker again.
 
 - **Products** — add a product with title, category, sub-category, ₹ price, description, image URLs, and either **Made to order** or **Fixed stock quantity**; edit price/stock/mode; delete from live Firestore. Admin-created products are marked `source: "admin"` so the seed script preserves them
 - **Orders** — newest first, with customer name, phone, full address, items, payment status, and a fulfilment dropdown (`Processing / Crafting`, `Shipped`, `Delivered`) plus a tracking input. Saves to Firestore; the customer's Orders tab updates live
+- Both `gangwaljash17@gmail.com` and `craftopia2307@gmail.com` are in `ADMIN_EMAILS`; add/swap comma-separated addresses there and redeploy to change access
 - Every admin endpoint (`GET /admin/products`, `POST/PATCH/DELETE /admin/products…`, `GET /admin/orders`, `PATCH /admin/orders/:id/fulfillment`) requires a valid ID token whose email is in `ADMIN_EMAILS`
 - Storefront products are live-streamed: an admin add/edit/delete appears without a page reload. `js/products.js` remains the offline fallback for the four built-in magazines
 
@@ -353,7 +354,7 @@ cd /home/jash/resin_art/worker
 npm test
 ```
 
-Current suite: **57 tests passing** (56 cases; Node also counts `test/helpers.js` as a file-level pass), covering server-price calculation, tampered prices, unauthenticated checkout, forged/invalid signatures, duplicate webhooks, failed payments, unauthorized order access, rate limiting, CORS, Firebase token verification, Firestore value encoding, atomic stock reservation and release, the 15-minute expiry sweep, Firestore transaction retries, transactional payment-event idempotency, made-to-order stock bypass, flat shipping + configurable GST, paid-order `salesCount` increments, and App Check token verification/enforcement. These tests use mocked Firestore/Razorpay/Google endpoints. **They do not prove a live Razorpay/Google integration works; that requires test keys and a deployed or tunneled Worker.**
+Current suite: **58 tests passing** (57 cases; Node also counts `test/helpers.js` as a file-level pass), covering server-price calculation, tampered prices, unauthenticated checkout, forged/invalid signatures, duplicate webhooks, failed payments, unauthorized order access, rate limiting, CORS, Firebase token verification, Firestore value encoding, atomic stock reservation and release, the 15-minute expiry sweep, Firestore transaction retries, transactional payment-event idempotency, made-to-order stock bypass, flat shipping, paid-order `salesCount` increments, and App Check token verification/enforcement. These tests use mocked Firestore/Razorpay/Google endpoints. **They do not prove a live Razorpay/Google integration works; that requires test keys and a deployed or tunneled Worker.**
 
 ### Free-tier limits and limitations
 
@@ -365,7 +366,7 @@ Current suite: **57 tests passing** (56 cases; Node also counts `test/helpers.js
 - The cron trigger requires a deployed Worker (or `wrangler dev --test-scheduled`) to run; abandoned orders keep their hold until it does.
 - Products and the signed-in user's orders are live across devices; profile/address/cart data still load on sign-in or account open.
 - Abandoned checkouts leave pending orders; there is no cancel/expiry job yet.
-- No refunds, shipping-carrier integration, or custom emails; invoices are printable from each order card.
+- No refunds, shipping-carrier integration, custom emails, or new-order alert emails. The repo currently has no email provider/API key configured; adding order-alert delivery requires a provider secret and a verified sender address. Both admin addresses can access the Orders dashboard.
 - The Worker and Vercel storefront are deployed. Razorpay remains in test mode until live keys are set.
 
 **Expected costs:** Cloudflare Workers Free ₹0; Firestore within Spark quotas ₹0; Razorpay test mode ₹0. Production Razorpay charges transaction fees (plus applicable taxes); we have not enabled production. No Firebase Blaze or paid Cloudflare plan is used.
@@ -452,7 +453,7 @@ The following are intentionally not implemented yet:
 
 - Live payment mode: Razorpay remains in test mode until live keys are set
 - Automatic restocking on refunds/cancellations (stock is only returned by the 15-minute unpaid-order sweep, or manually)
-- Abandoned-order cancellation/expiry, refunds, and custom order emails
+- Abandoned-order cancellation/expiry, refunds, and custom/order-alert emails
 - Live cross-device listeners for profile/address/cart data; products and orders are live
 - Distributed rate limiting; the free Worker limiter is per isolate
 - All-device sign-out (needs a backend) and contact email editing (Google-managed)

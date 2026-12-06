@@ -12,9 +12,9 @@ FIREBASE_PROJECT_ID = "carftopia"
 ALLOWED_ORIGINS = "http://localhost:8123,http://127.0.0.1:8123,https://thecraftopia.in,https://www.thecraftopia.in"
 # Flat shipping is enforced in code; GST is configurable here (0, 5, 18, ...).
 GST_PERCENT = "0"
-ADMIN_EMAILS = "gangwaljash17@gmail.com"
+ADMIN_EMAILS = "gangwaljash17@gmail.com,craftopia2307@gmail.com"
 # This is public: Razorpay Checkout needs it in the browser.
-RAZORPAY_KEY_ID = "rzp_test_U6pYZ9uRArpNZL"
+RAZORPAY_KEY_ID = "rzp_live_U8osKp7BFb7xzJ"
 
 # Firebase App Check (public values). Tokens are verified in the Worker against
 # Google's App Check JWKS. Flip APP_CHECK_ENABLED to "true" only after the web

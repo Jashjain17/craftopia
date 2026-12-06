@@ -183,7 +183,7 @@ if (APP_CHECK_CONFIGURED) {
   const API_ROOT = API_BASE_URL.replace(/\/+$/, "");
   const API_CONFIGURED = Boolean(API_ROOT) && !API_ROOT.includes("REPLACE");
   const DELIVERY_NOTICE = "Ships & delivers within 15 days";
-  const storeSettings = { shippingPaise: 12000, gstPercent: 0 };
+  const storeSettings = { shippingPaise: 12000 };
 
   const state = {
     view: "browse",
@@ -321,14 +321,10 @@ if (APP_CHECK_CONFIGURED) {
     const shippingPaise = Number.isInteger(storeSettings.shippingPaise)
       ? storeSettings.shippingPaise
       : 12000;
-    const gstPercent = Number(storeSettings.gstPercent) || 0;
-    const taxPaise = Math.round(subtotalPaise * (gstPercent / 100));
     return {
       subtotalPaise,
       shippingPaise,
-      taxPaise,
-      gstPercent,
-      totalPaise: subtotalPaise + shippingPaise + taxPaise,
+      totalPaise: subtotalPaise + shippingPaise,
     };
   }
 
@@ -1725,10 +1721,6 @@ if (APP_CHECK_CONFIGURED) {
               <span>Shipping</span>
               <span>${formatPaise(cartEstimate().shippingPaise)}</span>
             </div>
-            <div class="cart-total-row">
-              <span>GST ${cartEstimate().gstPercent > 0 ? `(${cartEstimate().gstPercent}%)` : ""}</span>
-              <span>${formatPaise(cartEstimate().taxPaise)}${cartEstimate().gstPercent > 0 ? "" : " · Inclusive / N/A"}</span>
-            </div>
             <div class="cart-total-row cart-total-row--grand">
               <span>Estimated total</span>
               <span>${formatPaise(cartEstimate().totalPaise)}</span>
@@ -1798,10 +1790,6 @@ if (APP_CHECK_CONFIGURED) {
     cartDrawerFoot.innerHTML = `
       <div class="cart-drawer-subtotal"><span>Subtotal</span><span>${formatPaise(estimate.subtotalPaise)}</span></div>
       <div class="cart-drawer-line"><span>Shipping</span><span>${formatPaise(estimate.shippingPaise)}</span></div>
-      <div class="cart-drawer-line">
-        <span>GST ${estimate.gstPercent > 0 ? `(${estimate.gstPercent}%)` : ""}</span>
-        <span>${formatPaise(estimate.taxPaise)}${estimate.gstPercent > 0 ? "" : " · Inclusive / N/A"}</span>
-      </div>
       <div class="cart-drawer-total"><span>Estimated total</span><span>${formatPaise(estimate.totalPaise)}</span></div>
       <p class="cart-drawer-note">${DELIVERY_NOTICE}</p>
       <button class="button button--solid cart-drawer-checkout" type="button" data-drawer-action="checkout">Proceed to Checkout</button>
@@ -2292,8 +2280,6 @@ if (APP_CHECK_CONFIGURED) {
       items: data.items || [],
       subtotalPaise: data.subtotalPaise,
       shippingPaise: data.shippingPaise,
-      taxPaise: data.taxPaise,
-      gstPercent: Number(data.gstPercent) || 0,
       totalPaise: data.totalPaise,
       currency: data.currency,
       shippingAddress: data.shippingAddress,
@@ -2528,9 +2514,7 @@ if (APP_CHECK_CONFIGURED) {
     const items = Array.isArray(order.items) ? order.items : [];
     const subtotalPaise = Number(order.subtotalPaise) || 0;
     const shippingPaise = Number(order.shippingPaise) || 0;
-    const taxPaise = Number(order.taxPaise) || 0;
-    const totalPaise = Number(order.totalPaise) || subtotalPaise + shippingPaise + taxPaise;
-    const gstPercent = Number(order.gstPercent) || 0;
+    const totalPaise = Number(order.totalPaise) || subtotalPaise + shippingPaise;
     const fulfillment = String(order.fulfillmentStatus || "processing");
     const tracking = String(order.trackingNumber || "").trim();
     const addressLines = [address.address, address.city, address.pin]
@@ -2581,7 +2565,6 @@ if (APP_CHECK_CONFIGURED) {
       <div class="invoice-totals">
         <div><span>Subtotal</span><span>${formatPaise(subtotalPaise)}</span></div>
         <div><span>Shipping</span><span>${formatPaise(shippingPaise)}</span></div>
-        <div><span>GST ${gstPercent > 0 ? `(${gstPercent}%)` : "· Inclusive / not applicable"}</span><span>${formatPaise(taxPaise)}</span></div>
         <div class="invoice-grand"><span>${order.status === "paid" ? "Total paid" : "Total"}</span><span>${formatPaise(totalPaise)}</span></div>
       </div>
       ${deliveryNoticeHTML("delivery-note--invoice")}
@@ -2925,8 +2908,6 @@ if (APP_CHECK_CONFIGURED) {
           if (Number.isInteger(data.shippingPaise)) {
             storeSettings.shippingPaise = data.shippingPaise;
           }
-          const gst = Number(data.gstPercent);
-          if (Number.isFinite(gst) && gst >= 0) storeSettings.gstPercent = gst;
         }
       }
     } catch {
@@ -3098,8 +3079,7 @@ if (APP_CHECK_CONFIGURED) {
     const clientShippingPaise = Number.isInteger(storeSettings.shippingPaise)
       ? storeSettings.shippingPaise
       : 12000;
-    const clientTaxPaise = Math.round(clientSubtotalPaise * ((Number(storeSettings.gstPercent) || 0) / 100));
-    const clientTotalPaise = clientSubtotalPaise + clientShippingPaise + clientTaxPaise;
+    const clientTotalPaise = clientSubtotalPaise + clientShippingPaise;
     const backendNote = !API_CONFIGURED
       ? '<p class="checkout-error" role="alert">The checkout backend is not configured yet. Set API_BASE_URL in js/api-config.js.</p>'
       : workerAvailable === false
@@ -3174,10 +3154,6 @@ if (APP_CHECK_CONFIGURED) {
           <div class="checkout-total-row">
             <span>Shipping <em>flat</em></span>
             <span>${formatPaise(clientShippingPaise)}</span>
-          </div>
-          <div class="checkout-total-row">
-            <span>GST ${storeSettings.gstPercent > 0 ? `<em>(${storeSettings.gstPercent}%)</em>` : "<em>Inclusive / not applicable</em>"}</span>
-            <span>${formatPaise(clientTaxPaise)}</span>
           </div>
           <div class="checkout-total-row checkout-total-row--grand">
             <span>Total</span>
