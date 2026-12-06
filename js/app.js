@@ -227,6 +227,11 @@ if (APP_CHECK_CONFIGURED) {
   const invoiceBody = document.getElementById("invoiceBody");
   const invoiceClose = document.getElementById("invoiceClose");
   const invoicePrint = document.getElementById("invoicePrint");
+  const adminProductEditModal = document.getElementById("adminProductEditModal");
+  const adminProductEditForm = document.getElementById("adminProductEditForm");
+  const adminEditImagePreview = document.getElementById("adminEditImagePreview");
+  const adminEditError = document.getElementById("adminEditError");
+  const adminEditClose = document.getElementById("adminEditClose");
   const profileLink = document.getElementById("profileLink");
   const backLink = document.querySelector(".back-link");
   const navLinks = Array.from(document.querySelectorAll("[data-view]"));
@@ -900,10 +905,10 @@ if (APP_CHECK_CONFIGURED) {
 
     const madeToOrder = data.madeToOrder === true;
     const stock = Number.isInteger(data.stock) && data.stock >= 0 ? data.stock : 0;
-    const images = Array.isArray(data.images)
+    const images = (Array.isArray(data.images)
       ? data.images.map(String).filter((image) => image.length > 0)
-      : [];
-    const image = images[0] || String(data.image || "");
+      : []).map((image) => driveImageUrl(image));
+    const image = images[0] || driveImageUrl(String(data.image || ""));
     if (!images.length && image) images.push(image);
 
     return {
@@ -931,11 +936,11 @@ if (APP_CHECK_CONFIGURED) {
 
   function staticCatalogueForOffline() {
     return STATIC_PRODUCTS.map((product) => {
-      const images = Array.isArray(product.images)
+      const images = (Array.isArray(product.images)
         ? product.images.map(String).filter(Boolean)
         : product.image
           ? [String(product.image)]
-          : [];
+          : []).map((image) => driveImageUrl(image));
       const madeToOrder = product.madeToOrder === true;
       const stock = Number.isInteger(product.stock) && product.stock >= 0 ? product.stock : 0;
       return {
@@ -2955,6 +2960,20 @@ if (APP_CHECK_CONFIGURED) {
     if (!urls.length) {
       return '<p class="admin-hint">Paste direct image URLs, one per line. The first image becomes the cover.</p>';
     }
+    const photoPages = urls.filter((url) => /photos\.app\.goo\.gl|photos\.google\.com/i.test(url));
+    const incompleteCloudinary = urls.filter((url) => {
+      if (!/res\.cloudinary\.com\/.*\/image\/upload\//i.test(url)) return false;
+      const tail = url.split("/image/upload/")[1]?.split("?")[0] || "";
+      const parts = tail.split("/").filter(Boolean);
+      return !parts.some((part) => !/^[a-z]{1,4}_[^/]+$/i.test(part) && !/^v\d+$/i.test(part));
+    });
+    const warnings = [];
+    if (photoPages.length) {
+      warnings.push('<p class="admin-warning">Google Photos share links are album/photo web pages, not image files, so browsers cannot display them. Download the photo and upload it to Cloudinary, or paste a direct image URL.</p>');
+    }
+    if (incompleteCloudinary.length) {
+      warnings.push('<p class="admin-warning">This Cloudinary URL is incomplete (it is missing the asset/public-ID path), so it returns 404. Copy the full Delivery URL from Cloudinary Media Library.</p>');
+    }
     return `
       <div class="admin-image-preview-grid">
         ${urls.slice(0, 8).map((url, index) => `
@@ -2964,7 +2983,8 @@ if (APP_CHECK_CONFIGURED) {
           </figure>
         `).join("")}
       </div>
-      <p class="admin-hint">${urls.length} image${urls.length === 1 ? "" : "s"}. The first image is the cover.</p>
+      <p class="admin-hint">${urls.length} image${urls.length === 1 ? "" : "s"}. The first image is the cover. Google Drive files must be shared as “Anyone with the link”.</p>
+      ${warnings.join("")}
     `;
   }
 
@@ -3076,6 +3096,43 @@ if (APP_CHECK_CONFIGURED) {
     URL.revokeObjectURL(url);
   }
 
+  function openAdminProductEdit(productId) {
+    const product = adminProducts.find((entry) => entry.id === productId);
+    if (!product || !adminProductEditForm || !adminProductEditModal) return;
+    const form = adminProductEditForm;
+    const made = product.madeToOrder === true;
+    const images = adminProductImages(product);
+    form.dataset.productId = product.id;
+    form.elements.namedItem("name").value = String(product.name || "");
+    form.elements.namedItem("category").value = String(product.category || "");
+    form.elements.namedItem("subCategory").value = String(product.subCategory || "");
+    form.elements.namedItem("price").value = Number(product.pricePaise || 0) / 100;
+    form.elements.namedItem("description").value = String(product.description || "");
+    form.elements.namedItem("images").value = images.join("\n");
+    form.elements.namedItem("mode").value = made ? "made-to-order" : "fixed";
+    const stock = form.elements.namedItem("stock");
+    stock.disabled = made;
+    stock.value = made ? "" : Number(product.stock) || 0;
+    if (adminEditError) {
+      adminEditError.hidden = true;
+      adminEditError.textContent = "";
+    }
+    updateAdminImagePreview(adminEditImagePreview, images);
+    adminProductEditModal.hidden = false;
+    document.body.classList.add("admin-modal-open");
+    form.elements.namedItem("name").focus();
+  }
+
+  function closeAdminProductEdit() {
+    if (adminProductEditModal) adminProductEditModal.hidden = true;
+    if (adminProductEditForm) adminProductEditForm.removeAttribute("data-product-id");
+    if (adminEditError) {
+      adminEditError.hidden = true;
+      adminEditError.textContent = "";
+    }
+    document.body.classList.remove("admin-modal-open");
+  }
+
   function adminProductsHTML() {
     const filtered = adminProducts.filter(adminProductMatches);
     const pageData = adminPageSlice(filtered, adminProductPage);
@@ -3108,6 +3165,7 @@ if (APP_CHECK_CONFIGURED) {
                 </label>
                 <label>Stock<input data-admin-stock type="number" min="0" step="1" value="${made ? "" : Number(product.stock) || 0}" ${made ? "disabled" : ""}></label>
                 <div class="admin-product-actions">
+                  <button class="account-small-button" type="button" data-admin-edit>Edit all</button>
                   <button class="account-small-button account-small-button--dark" type="button" data-admin-save>Save</button>
                   <button class="account-text-button" type="button" data-admin-delete>Delete</button>
                 </div>
@@ -4282,6 +4340,70 @@ if (APP_CHECK_CONFIGURED) {
     host.classList.add("image-missing");
   }, true);
 
+  if (adminProductEditModal) {
+    adminProductEditModal.addEventListener("click", (event) => {
+      if (event.target.closest("[data-admin-edit-close]") || event.target === adminProductEditModal) {
+        closeAdminProductEdit();
+      }
+    });
+  }
+  if (adminEditClose) adminEditClose.addEventListener("click", closeAdminProductEdit);
+  if (adminProductEditForm) {
+    adminProductEditForm.addEventListener("input", (event) => {
+      if (event.target.name === "images") {
+        updateAdminImagePreview(adminEditImagePreview, event.target.value);
+      }
+    });
+    adminProductEditForm.addEventListener("change", (event) => {
+      if (event.target.id !== "adminEditMode") return;
+      const stock = adminProductEditForm.elements.namedItem("stock");
+      if (!stock) return;
+      const made = event.target.value === "made-to-order";
+      stock.disabled = made;
+      if (made) stock.value = "";
+    });
+    adminProductEditForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.target;
+      const productId = form.dataset.productId;
+      if (!productId) return;
+      const data = new FormData(form);
+      const madeToOrder = data.get("mode") === "made-to-order";
+      const body = {
+        name: String(data.get("name") || "").trim(),
+        category: String(data.get("category") || "").trim(),
+        subCategory: String(data.get("subCategory") || "").trim(),
+        price: Number(data.get("price")),
+        description: String(data.get("description") || "").trim(),
+        images: normaliseAdminImageUrls(data.get("images")),
+        madeToOrder,
+      };
+      if (!body.name) {
+        if (adminEditError) {
+          adminEditError.textContent = "Enter a product title.";
+          adminEditError.hidden = false;
+        }
+        return;
+      }
+      if (!madeToOrder) body.stock = Number(data.get("stock") || 0);
+      if (adminEditError) adminEditError.hidden = true;
+      try {
+        await apiFetch(`/admin/products/${encodeURIComponent(productId)}`, {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        });
+        closeAdminProductEdit();
+        adminNotice = "Product updated. Changes are live.";
+        await loadAdminData();
+      } catch (error) {
+        if (adminEditError) {
+          adminEditError.textContent = error.message || "Couldn't update the product.";
+          adminEditError.hidden = false;
+        }
+      }
+    });
+  }
+
   async function adminMutate(action, message) {
     try {
       await action();
@@ -4328,6 +4450,13 @@ if (APP_CHECK_CONFIGURED) {
         adminProductFilter = "all";
         adminProductPage = 1;
         renderAdmin();
+        return;
+      }
+
+      const editButton = event.target.closest("[data-admin-edit]");
+      if (editButton) {
+        const row = editButton.closest("[data-product-id]");
+        if (row?.dataset.productId) openAdminProductEdit(row.dataset.productId);
         return;
       }
 

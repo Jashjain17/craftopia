@@ -26,7 +26,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://www.gstatic.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Playfair+Display:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=20261207">
+  <link rel="stylesheet" href="css/styles.css?v=20261208">
 </head>
 <body>
   <div class="announcement">Welcome to the beautiful world of Resin Art</div>
@@ -312,6 +312,44 @@
     </section>
   </div>
 
+  <div class="admin-product-modal" id="adminProductEditModal" hidden>
+    <div class="admin-modal-backdrop" data-admin-edit-close></div>
+    <section class="admin-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="adminEditTitle">
+      <header class="admin-modal-head">
+        <div>
+          <p class="admin-eyebrow">Product</p>
+          <h2 id="adminEditTitle">Edit product</h2>
+        </div>
+        <button class="admin-modal-close" type="button" id="adminEditClose" aria-label="Close product editor">×</button>
+      </header>
+      <form class="admin-form" id="adminProductEditForm">
+        <input type="hidden" name="id">
+        <div class="admin-form-grid">
+          <label class="admin-form-wide">Title<input name="name" required maxlength="200"></label>
+          <label>Category<input name="category" maxlength="80"></label>
+          <label>Sub-category<input name="subCategory" maxlength="80"></label>
+          <label>Price ₹<input name="price" type="number" min="1" step="1" required></label>
+          <label>Availability
+            <select name="mode" id="adminEditMode">
+              <option value="made-to-order">Made to order</option>
+              <option value="fixed">Fixed stock quantity</option>
+            </select>
+          </label>
+          <label class="admin-form-wide">Stock quantity<input name="stock" id="adminEditStock" type="number" min="0" step="1" disabled></label>
+          <label class="admin-form-wide">Description<textarea name="description" rows="4" maxlength="4000"></textarea></label>
+          <label class="admin-form-wide">Image URLs <span class="admin-hint">One per line — first image is the cover</span><textarea name="images" rows="4" maxlength="12000"></textarea></label>
+          <div class="admin-form-wide admin-image-preview" id="adminEditImagePreview"></div>
+          <p class="admin-form-wide admin-hint">Google Drive share links are converted automatically when the file is shared as “Anyone with the link”. Google Photos share pages and incomplete Cloudinary URLs cannot be shown as images; use a direct image URL instead.</p>
+        </div>
+        <p class="admin-modal-error" id="adminEditError" role="alert" hidden></p>
+        <footer class="admin-modal-actions">
+          <button class="button button--outline" type="button" data-admin-edit-close>Cancel</button>
+          <button class="button button--solid" type="submit">Save all changes</button>
+        </footer>
+      </form>
+    </section>
+  </div>
+
   <footer class="site-footer">
     <div class="footer-inner">
       <span class="footer-brand">Craftopia</span>
@@ -342,6 +380,6 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-  <script type="module" src="js/app.js?v=20261207"></script>
+  <script type="module" src="js/app.js?v=20261208"></script>
 </body>
 </html>
