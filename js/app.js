@@ -184,7 +184,7 @@ if (APP_CHECK_CONFIGURED) {
   const API_CONFIGURED = Boolean(API_ROOT) && !API_ROOT.includes("REPLACE");
   const DELIVERY_NOTICE = "Ships & delivers within 15 days";
   const SITE_URL = "https://www.thecraftopia.in";
-  const DEFAULT_META_DESCRIPTION = "Craftopia is a small-batch shop for resin art, handmade pieces, and the supplies to make your own.";
+  const DEFAULT_META_DESCRIPTION = "Craftopia is a small-batch shop for resin art and handmade products.";
   const DEFAULT_OG_IMAGE = `${SITE_URL}/assets/magazines/birthday/edition-1.jpg`;
   const storeSettings = { shippingPaise: 12000 };
 
@@ -386,11 +386,11 @@ if (APP_CHECK_CONFIGURED) {
     const canonical = document.getElementById("canonicalLink");
     if (canonical) canonical.href = `${SITE_URL}/`;
     setMeta('meta[name="description"]', DEFAULT_META_DESCRIPTION);
-    setMeta('meta[property="og:title"]', "Craftopia — Resin Art & Supplies");
+    setMeta('meta[property="og:title"]', "Craftopia — Resin Art & Handmade Products");
     setMeta('meta[property="og:description"]', DEFAULT_META_DESCRIPTION);
     setMeta('meta[property="og:url"]', `${SITE_URL}/`);
     setMeta('meta[property="og:image"]', DEFAULT_OG_IMAGE);
-    setMeta('meta[name="twitter:title"]', "Craftopia — Resin Art & Supplies");
+    setMeta('meta[name="twitter:title"]', "Craftopia — Resin Art & Handmade Products");
     setMeta('meta[name="twitter:description"]', DEFAULT_META_DESCRIPTION);
     setMeta('meta[name="twitter:image"]', DEFAULT_OG_IMAGE);
     const schema = document.getElementById("productSchema");
@@ -1040,7 +1040,7 @@ if (APP_CHECK_CONFIGURED) {
     productDetail.innerHTML = "";
     collectionSection.hidden = false;
     currentProduct = null;
-    document.title = "Craftopia — Resin Art & Supplies";
+    document.title = "Craftopia — Resin Art & Handmade Products";
 
     if (wasOnDetailPage) collectionTitle.focus({ preventScroll: true });
   }
