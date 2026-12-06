@@ -183,6 +183,9 @@ if (APP_CHECK_CONFIGURED) {
   const API_ROOT = API_BASE_URL.replace(/\/+$/, "");
   const API_CONFIGURED = Boolean(API_ROOT) && !API_ROOT.includes("REPLACE");
   const DELIVERY_NOTICE = "Ships & delivers within 15 days";
+  const SITE_URL = "https://www.thecraftopia.in";
+  const DEFAULT_META_DESCRIPTION = "Craftopia is a small-batch shop for resin art, handmade pieces, and the supplies to make your own.";
+  const DEFAULT_OG_IMAGE = `${SITE_URL}/assets/magazines/birthday/edition-1.jpg`;
   const storeSettings = { shippingPaise: 12000 };
 
   const state = {
@@ -291,13 +294,20 @@ if (APP_CHECK_CONFIGURED) {
   let adminLoading = false;
   let adminError = "";
   let adminNotice = "";
+  let adminProductQuery = "";
+  let adminProductFilter = "all";
+  let adminProductPage = 1;
+  let adminOrderQuery = "";
+  let adminOrderStatus = "all";
+  let adminOrderPage = 1;
+  let adminSearchTimer = null;
   let returnToAdminAfterAuth = false;
   let invoiceOrder = null;
   const dropdowns = Array.from(document.querySelectorAll("[data-dropdown]"));
   const navDropdown = document.querySelector("[data-nav-dropdown]");
   const navScrim = document.getElementById("navScrim");
   const allProductsLink = document.getElementById("allProductsLink");
-  const categoryButtons = Array.from(document.querySelectorAll("[data-category]"));
+  const categoryMenu = document.getElementById("categoryMenu");
 
   // ---------- helpers ----------
 
@@ -343,6 +353,93 @@ if (APP_CHECK_CONFIGURED) {
 
   function deliveryNoticeHTML(extraClass = "") {
     return `<p class="delivery-note${extraClass ? ` ${extraClass}` : ""}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h11v10H3zM14 10h4l3 3v4h-7z"></path><circle cx="7" cy="18" r="1.6"></circle><circle cx="18" cy="18" r="1.6"></circle></svg>${DELIVERY_NOTICE}</p>`;
+  }
+
+  function trackingHTML(tracking) {
+    const value = String(tracking || "").trim();
+    if (!value) return "";
+    if (/^https?:\/\//i.test(value)) {
+      return `<a href="${escapeHtml(value)}" target="_blank" rel="noopener noreferrer">Track shipment</a>`;
+    }
+    return `Tracking: ${escapeHtml(value)}`;
+  }
+
+  function setMeta(selector, value) {
+    const element = document.querySelector(selector);
+    if (element) element.setAttribute("content", value);
+  }
+
+  function absoluteAssetUrl(value) {
+    const url = String(value || "").trim();
+    if (!url) return DEFAULT_OG_IMAGE;
+    if (/^https?:\/\//i.test(url)) return url;
+    return `${SITE_URL}/${url.replace(/^\/+/, "")}`;
+  }
+
+  function clearProductSeo() {
+    const canonical = document.getElementById("canonicalLink");
+    if (canonical) canonical.href = `${SITE_URL}/`;
+    setMeta('meta[name="description"]', DEFAULT_META_DESCRIPTION);
+    setMeta('meta[property="og:title"]', "Craftopia — Resin Art & Supplies");
+    setMeta('meta[property="og:description"]', DEFAULT_META_DESCRIPTION);
+    setMeta('meta[property="og:url"]', `${SITE_URL}/`);
+    setMeta('meta[property="og:image"]', DEFAULT_OG_IMAGE);
+    setMeta('meta[name="twitter:title"]', "Craftopia — Resin Art & Supplies");
+    setMeta('meta[name="twitter:description"]', DEFAULT_META_DESCRIPTION);
+    setMeta('meta[name="twitter:image"]', DEFAULT_OG_IMAGE);
+    const schema = document.getElementById("productSchema");
+    if (schema) schema.textContent = "";
+  }
+
+  function setProductSeo(product) {
+    const description = String(product.description || DEFAULT_META_DESCRIPTION)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+    const image = absoluteAssetUrl(Array.isArray(product.images) && product.images.length ? product.images[0] : product.image);
+    const url = new URL(location.href);
+    url.search = `?product=${encodeURIComponent(product.id)}`;
+    url.hash = "";
+    const productUrl = url.toString();
+
+    const canonical = document.getElementById("canonicalLink");
+    if (canonical) canonical.href = productUrl;
+    setMeta('meta[name="description"]', description);
+    setMeta('meta[property="og:title"]', `${product.name} — Craftopia`);
+    setMeta('meta[property="og:description"]', description);
+    setMeta('meta[property="og:url"]', productUrl);
+    setMeta('meta[property="og:image"]', image);
+    setMeta('meta[name="twitter:title"]', `${product.name} — Craftopia`);
+    setMeta('meta[name="twitter:description"]', description);
+    setMeta('meta[name="twitter:image"]', image);
+
+    let schema = document.getElementById("productSchema");
+    if (!schema) {
+      schema = document.createElement("script");
+      schema.type = "application/ld+json";
+      schema.id = "productSchema";
+      document.head.appendChild(schema);
+    }
+    schema.textContent = JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: product.name,
+      image: (Array.isArray(product.images) && product.images.length ? product.images : [product.image])
+        .filter(Boolean)
+        .map(absoluteAssetUrl),
+      description: String(product.description || "").trim(),
+      sku: product.id,
+      brand: { "@type": "Brand", name: "Craftopia" },
+      offers: {
+        "@type": "Offer",
+        url: productUrl,
+        priceCurrency: "INR",
+        price: Number(product.price) || 0,
+        availability: product.soldOut
+          ? "https://schema.org/OutOfStock"
+          : "https://schema.org/InStock",
+      },
+    });
   }
 
   function productDescriptionHTML(text) {
@@ -865,6 +962,7 @@ if (APP_CHECK_CONFIGURED) {
     }
 
     PRODUCTS = products;
+    renderCategoryMenu();
     featuredRanks = null;
     catalogState = "ready";
     cart = normalizeCartItems(cart);
@@ -976,6 +1074,7 @@ if (APP_CHECK_CONFIGURED) {
     }
 
     document.title = `${product.name} — Craftopia`;
+    setProductSeo(product);
     window.scrollTo({ top: 0, behavior: "auto" });
 
     const title = document.getElementById("productTitle");
@@ -1023,17 +1122,21 @@ if (APP_CHECK_CONFIGURED) {
       .replace(/^-+|-+$/g, "");
   }
 
-  const ALL_CATEGORIES = [...new Set(categoryButtons.map((button) => button.dataset.category))];
+  function categoryMenuButtons() {
+    return categoryMenu ? Array.from(categoryMenu.querySelectorAll("[data-category]")) : [];
+  }
 
   function categoryFromSlug(slug) {
     if (!slug) return null;
     const normalized = String(slug).toLowerCase();
     if (normalized === MAGAZINE_SLUG) return MAGAZINE_CATEGORY;
-    return ALL_CATEGORIES.find((label) => categorySlug(label) === normalized) || null;
+    return categoryMenuButtons()
+      .map((button) => button.dataset.category)
+      .find((label) => label && categorySlug(label) === normalized) || null;
   }
 
   function syncCategoryButtons() {
-    categoryButtons.forEach((button) => {
+    categoryMenuButtons().forEach((button) => {
       const category = button.dataset.category;
       const sub = button.dataset.subSlug || null;
       const selected =
@@ -1042,6 +1145,61 @@ if (APP_CHECK_CONFIGURED) {
         (sub ? state.subCategory === sub : !state.subCategory);
       button.classList.toggle("is-selected", selected);
     });
+  }
+
+  function renderCategoryMenu() {
+    if (!categoryMenu) return;
+    const panel = categoryMenu.querySelector(".nav-menu-panel");
+    if (!panel) return;
+
+    panel.querySelectorAll("[data-dynamic-category]").forEach((button) => button.remove());
+    const staticCategories = new Set(
+      [...panel.querySelectorAll("[data-category]:not([data-dynamic-category])")]
+        .map((button) => String(button.dataset.category || "").toLowerCase())
+        .filter(Boolean)
+    );
+    const staticSubSlugs = new Set(
+      [...panel.querySelectorAll("[data-sub-slug]:not([data-dynamic-category])")]
+        .map((button) => button.dataset.subSlug)
+        .filter(Boolean)
+    );
+
+    let anchor = [...panel.querySelectorAll("[data-sub-slug]:not([data-dynamic-category])")].pop()
+      || panel.querySelector('[data-category="Magazines"]');
+
+    magazineSubcategories()
+      .filter((sub) => !staticSubSlugs.has(sub.slug))
+      .forEach((sub) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "nav-menu-item nav-menu-item--sub";
+        button.dataset.category = MAGAZINE_CATEGORY;
+        button.dataset.subSlug = sub.slug;
+        button.dataset.dynamicCategory = "true";
+        button.textContent = sub.label;
+        if (anchor) {
+          anchor.insertAdjacentElement("afterend", button);
+          anchor = button;
+        } else {
+          panel.appendChild(button);
+        }
+      });
+
+    const dynamicCategories = [...new Set(PRODUCTS.map((product) => product.category).filter(Boolean))]
+      .filter((category) => !staticCategories.has(category.toLowerCase()))
+      .sort((a, b) => a.localeCompare(b));
+
+    dynamicCategories.forEach((category) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "nav-menu-item";
+      button.dataset.category = category;
+      button.dataset.dynamicCategory = "true";
+      button.textContent = category;
+      panel.appendChild(button);
+    });
+
+    syncCategoryButtons();
   }
 
   function openCategoryView(category, subSlug = null) {
@@ -1089,6 +1247,12 @@ if (APP_CHECK_CONFIGURED) {
 
     const category = categoryFromSlug(route.category);
     if (!category) {
+      if (catalogState === "loading") {
+        showCollection();
+        collectionTitle.textContent = "Products";
+        grid.innerHTML = '<p class="empty-state">Loading products…</p>';
+        return true;
+      }
       history.replaceState(null, "", `${location.pathname}#browse`);
       lastListingUrl = "#browse";
       return false;
@@ -1099,6 +1263,7 @@ if (APP_CHECK_CONFIGURED) {
   }
 
   function handleRoute() {
+    clearProductSeo();
     if (location.hash !== "#admin" && adminPage) adminPage.hidden = true;
 
     if (location.hash === "#admin") {
@@ -2256,7 +2421,7 @@ if (APP_CHECK_CONFIGURED) {
         </p>
         <div class="account-order-fulfillment">
           <span class="fulfillment-badge fulfillment-badge--${escapeHtml(fulfillment)}">${escapeHtml(fulfillmentStatusLabel(fulfillment))}</span>
-          ${tracking ? `<span class="account-order-tracking">Tracking: ${escapeHtml(tracking)}</span>` : ""}
+          ${tracking ? `<span class="account-order-tracking">${trackingHTML(tracking)}</span>` : ""}
         </div>
         ${deliveryNoticeHTML("delivery-note--order")}
         <div class="account-order-actions">
@@ -2547,7 +2712,7 @@ if (APP_CHECK_CONFIGURED) {
         <div>
           <span class="invoice-label">Fulfilment</span>
           <strong>${escapeHtml(fulfillmentStatusLabel(fulfillment))}</strong>
-          ${tracking ? `<br>Tracking: ${escapeHtml(tracking)}` : ""}
+          ${tracking ? `<br><span class="invoice-tracking">${trackingHTML(tracking)}</span>` : ""}
         </div>
       </div>
       <table class="invoice-table">
@@ -2712,6 +2877,12 @@ if (APP_CHECK_CONFIGURED) {
       else button.removeAttribute("aria-current");
     });
 
+    const ordersTab = adminTabs.find((button) => button.dataset.adminTab === "orders");
+    if (ordersTab) {
+      const paidCount = adminOrders.filter((order) => order.status === "paid").length;
+      ordersTab.innerHTML = `Orders${paidCount ? `<span class="admin-tab-badge">${paidCount}</span>` : ""}`;
+    }
+
     if (adminNoticeEl) {
       adminNoticeEl.textContent = adminNotice || "";
       adminNoticeEl.hidden = !adminNotice;
@@ -2749,16 +2920,183 @@ if (APP_CHECK_CONFIGURED) {
     }
   }
 
+  const ADMIN_PAGE_SIZE = 10;
+
+  function driveImageUrl(value) {
+    const url = String(value || "").trim();
+    if (!url) return "";
+    if (/^https?:\/\/lh3\.googleusercontent\.com\/d\//i.test(url)) return url;
+    if (!/drive\.google\.com/i.test(url)) return url;
+    const fileMatch = url.match(/\/file\/d\/([A-Za-z0-9_-]+)/);
+    const idMatch = url.match(/[?&]id=([A-Za-z0-9_-]+)/);
+    const driveId = fileMatch?.[1] || idMatch?.[1];
+    return driveId ? `https://lh3.googleusercontent.com/d/${driveId}=w2000` : url;
+  }
+
+  function normaliseAdminImageUrls(raw) {
+    const values = Array.isArray(raw) ? raw : String(raw || "").split(/[\n,]+/);
+    return [...new Set(
+      values
+        .map(driveImageUrl)
+        .map((url) => url.trim())
+        .filter((url) => /^(https?:\/\/|assets\/)/i.test(url))
+    )].slice(0, 20);
+  }
+
+  function adminProductImages(product) {
+    if (Array.isArray(product.images) && product.images.length) {
+      return product.images.map(String).filter(Boolean);
+    }
+    return product.image ? [String(product.image)] : [];
+  }
+
+  function adminImagePreviewHTML(raw) {
+    const urls = normaliseAdminImageUrls(raw);
+    if (!urls.length) {
+      return '<p class="admin-hint">Paste direct image URLs, one per line. The first image becomes the cover.</p>';
+    }
+    return `
+      <div class="admin-image-preview-grid">
+        ${urls.slice(0, 8).map((url, index) => `
+          <figure>
+            <img src="${escapeHtml(url)}" alt="" loading="lazy">
+            <figcaption>${index === 0 ? "Cover" : `Image ${index + 1}`}</figcaption>
+          </figure>
+        `).join("")}
+      </div>
+      <p class="admin-hint">${urls.length} image${urls.length === 1 ? "" : "s"}. The first image is the cover.</p>
+    `;
+  }
+
+  function updateAdminImagePreview(container, raw) {
+    if (container) container.innerHTML = adminImagePreviewHTML(raw);
+  }
+
+  function adminProductMatches(product) {
+    const query = adminProductQuery.trim().toLowerCase();
+    const made = product.madeToOrder === true;
+    const stock = Number(product.stock);
+    if (adminProductFilter === "made" && !made) return false;
+    if (adminProductFilter === "low" && (made || !Number.isInteger(stock) || stock <= 0 || stock > 5)) return false;
+    if (adminProductFilter === "sold-out" && (made || stock !== 0)) return false;
+    if (!query) return true;
+    return [product.name, product.id, product.category, product.subCategory]
+      .some((value) => String(value || "").toLowerCase().includes(query));
+  }
+
+  function adminOrderMatches(order) {
+    const query = adminOrderQuery.trim().toLowerCase();
+    const address = order.shippingAddress || {};
+    if (adminOrderStatus === "paid" && order.status !== "paid") return false;
+    if (adminOrderStatus === "pending" && order.status !== "pending_payment") return false;
+    if (adminOrderStatus === "failed" && !["failed", "payment_failed", "expired", "cancelled"].includes(order.status)) return false;
+    if (!query) return true;
+    const haystack = [
+      order.id,
+      order.email,
+      order.status,
+      order.fulfillmentStatus,
+      order.trackingNumber,
+      address.fullName,
+      address.phone,
+      address.address,
+      address.city,
+      address.pin,
+      ...(order.items || []).map((item) => item.name),
+    ].map((value) => String(value || "").toLowerCase());
+    return haystack.some((value) => value.includes(query));
+  }
+
+  function adminPageSlice(items, page) {
+    const totalPages = Math.max(1, Math.ceil(items.length / ADMIN_PAGE_SIZE));
+    const currentPage = Math.min(Math.max(1, page), totalPages);
+    const start = (currentPage - 1) * ADMIN_PAGE_SIZE;
+    return {
+      items: items.slice(start, start + ADMIN_PAGE_SIZE),
+      page: currentPage,
+      totalPages,
+      start,
+      total: items.length,
+    };
+  }
+
+  function adminPaginationHTML(kind, pageData) {
+    if (!pageData.total) return "";
+    const from = pageData.start + 1;
+    const to = Math.min(pageData.start + ADMIN_PAGE_SIZE, pageData.total);
+    const buttons = [];
+    if (pageData.totalPages > 1) {
+      buttons.push(`<button class="admin-page-button" type="button" data-admin-page-kind="${kind}" data-admin-page="${pageData.page - 1}" ${pageData.page <= 1 ? "disabled" : ""}>Previous</button>`);
+      buttons.push(`<span class="admin-page-status">Page ${pageData.page} of ${pageData.totalPages}</span>`);
+      buttons.push(`<button class="admin-page-button" type="button" data-admin-page-kind="${kind}" data-admin-page="${pageData.page + 1}" ${pageData.page >= pageData.totalPages ? "disabled" : ""}>Next</button>`);
+    }
+    return `<div class="admin-pagination"><span class="admin-page-count">${from}–${to} of ${pageData.total}</span>${buttons.join("")}</div>`;
+  }
+
+  function adminKpiHTML(label, value, modifier = "") {
+    return `<div class="admin-kpi${modifier ? ` admin-kpi--${modifier}` : ""}"><span class="admin-kpi-value">${value}</span><span class="admin-kpi-label">${label}</span></div>`;
+  }
+
+  function csvCell(value) {
+    return `"${String(value == null ? "" : value).replace(/"/g, '""')}"`;
+  }
+
+  function exportAdminOrdersCsv() {
+    const orders = adminOrders.filter(adminOrderMatches);
+    const rows = [
+      ["Order ID", "Date", "Payment", "Fulfilment", "Customer", "Phone", "Email", "Address", "City", "PIN", "Items", "Total INR", "Tracking"],
+      ...orders.map((order) => {
+        const address = order.shippingAddress || {};
+        return [
+          order.id,
+          formatOrderDate(order.createdAt),
+          orderStatusLabel(order.status || "pending_payment"),
+          fulfillmentStatusLabel(order.fulfillmentStatus || "processing"),
+          address.fullName,
+          address.phone,
+          order.email,
+          address.address,
+          address.city,
+          address.pin,
+          (order.items || []).map((item) => `${item.name} x ${item.quantity}`).join("; "),
+          (Number(order.totalPaise) || 0) / 100,
+          order.trackingNumber,
+        ];
+      }),
+    ];
+    const csv = rows.map((row) => row.map(csvCell).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `craftopia-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
   function adminProductsHTML() {
-    const rows = adminProducts.length
-      ? adminProducts.map((product) => {
+    const filtered = adminProducts.filter(adminProductMatches);
+    const pageData = adminPageSlice(filtered, adminProductPage);
+    adminProductPage = pageData.page;
+    const madeCount = adminProducts.filter((product) => product.madeToOrder === true).length;
+    const lowStock = adminProducts.filter((product) => {
+      const stock = Number(product.stock);
+      return product.madeToOrder !== true && Number.isInteger(stock) && stock > 0 && stock <= 5;
+    }).length;
+    const soldOut = adminProducts.filter((product) => product.madeToOrder !== true && Number(product.stock) === 0).length;
+
+    const rows = pageData.items.length
+      ? pageData.items.map((product) => {
           const made = product.madeToOrder === true;
+          const images = adminProductImages(product);
           return `
             <article class="admin-product" data-product-id="${escapeHtml(String(product.id || ""))}">
               <div class="admin-product-copy">
                 <h3>${escapeHtml(String(product.name || "Product"))}</h3>
                 <p>${escapeHtml(String(product.category || ""))}${product.subCategory ? ` · ${escapeHtml(String(product.subCategory))}` : ""}</p>
-                <p class="admin-product-meta">ID: ${escapeHtml(String(product.id || ""))} · ${Array.isArray(product.images) ? product.images.length : 0} image${Array.isArray(product.images) && product.images.length === 1 ? "" : "s"}</p>
+                <p class="admin-product-meta">ID: ${escapeHtml(String(product.id || ""))} · ${images.length} image${images.length === 1 ? "" : "s"}</p>
               </div>
               <div class="admin-product-controls">
                 <label>Price ₹<input data-admin-price type="number" min="1" step="1" value="${Number(product.pricePaise || 0) / 100}"></label>
@@ -2774,13 +3112,28 @@ if (APP_CHECK_CONFIGURED) {
                   <button class="account-text-button" type="button" data-admin-delete>Delete</button>
                 </div>
               </div>
+              <details class="admin-product-images">
+                <summary>Edit images (${images.length})</summary>
+                <textarea data-admin-images rows="3" maxlength="12000" placeholder="One direct image URL per line">${images.map((image) => escapeHtml(image)).join("\n")}</textarea>
+                <div class="admin-image-preview" data-admin-image-preview>${adminImagePreviewHTML(images)}</div>
+                <div class="admin-form-actions">
+                  <button class="account-small-button account-small-button--dark" type="button" data-admin-save-images>Save images</button>
+                  <span class="admin-hint">First image is the cover. Drive share links are converted.</span>
+                </div>
+              </details>
             </article>
           `;
         }).join("")
-      : '<p class="admin-status">No products yet. Add the first one above.</p>';
+      : `<p class="admin-status">${adminProducts.length ? "No products match this filter." : "No products yet. Add the first one above."}</p>`;
 
     return `
       <section class="admin-panel">
+        <div class="admin-kpis">
+          ${adminKpiHTML("Products", adminProducts.length)}
+          ${adminKpiHTML("Made to order", madeCount)}
+          ${adminKpiHTML("Low stock", lowStock, "warn")}
+          ${adminKpiHTML("Sold out", soldOut, "danger")}
+        </div>
         <div class="admin-panel-head">
           <div><p class="admin-eyebrow">Catalogue</p><h2>Add a product</h2></div>
         </div>
@@ -2798,7 +3151,8 @@ if (APP_CHECK_CONFIGURED) {
             </label>
             <label class="admin-form-wide">Stock quantity<input name="stock" id="adminProductStock" type="number" min="0" step="1" value="0" disabled></label>
             <label class="admin-form-wide">Description<textarea name="description" rows="3" maxlength="4000"></textarea></label>
-            <label class="admin-form-wide">Image URLs <span class="admin-hint">One per line</span><textarea name="images" rows="3" placeholder="https://…/image.jpg"></textarea></label>
+            <label class="admin-form-wide">Image URLs <span class="admin-hint">One per line. Google Drive share links are converted automatically.</span><textarea name="images" rows="3" placeholder="https://…/image.jpg"></textarea></label>
+            <div class="admin-form-wide admin-image-preview" id="adminImagePreview">${adminImagePreviewHTML("")}</div>
           </div>
           <div class="admin-form-actions">
             <button class="button button--solid" type="submit">Add product</button>
@@ -2808,68 +3162,116 @@ if (APP_CHECK_CONFIGURED) {
       <section class="admin-panel">
         <div class="admin-panel-head">
           <div><p class="admin-eyebrow">Live catalogue</p><h2>Products <span class="admin-count">${adminProducts.length}</span></h2></div>
+          <button class="account-small-button" type="button" data-admin-reload>Refresh</button>
+        </div>
+        <div class="admin-toolbar">
+          <input class="admin-search" data-admin-product-search type="search" placeholder="Search title, category or ID" value="${escapeHtml(adminProductQuery)}">
+          <select class="admin-filter" data-admin-product-filter>
+            <option value="all"${adminProductFilter === "all" ? " selected" : ""}>All availability</option>
+            <option value="made"${adminProductFilter === "made" ? " selected" : ""}>Made to order</option>
+            <option value="low"${adminProductFilter === "low" ? " selected" : ""}>Low stock (1–5)</option>
+            <option value="sold-out"${adminProductFilter === "sold-out" ? " selected" : ""}>Sold out</option>
+          </select>
+          <button class="account-text-button" type="button" data-admin-product-clear>Clear filters</button>
         </div>
         <div class="admin-product-list">${rows}</div>
+        ${adminPaginationHTML("products", pageData)}
       </section>
     `;
   }
 
   function adminOrdersHTML() {
     if (!adminOrders.length) {
-      return '<div class="admin-panel"><p class="admin-status">No orders yet.</p></div>';
+      return '<div class="admin-panel"><p class="admin-status">No orders yet.</p><button class="account-small-button" type="button" data-admin-reload>Refresh</button></div>';
     }
+
+    const filtered = adminOrders.filter(adminOrderMatches);
+    const pageData = adminPageSlice(filtered, adminOrderPage);
+    adminOrderPage = pageData.page;
+    const paidCount = adminOrders.filter((order) => order.status === "paid").length;
+    const pendingCount = adminOrders.filter((order) => order.status === "pending_payment").length;
+    const shippedCount = adminOrders.filter((order) => order.fulfillmentStatus === "shipped").length;
+    const deliveredCount = adminOrders.filter((order) => order.fulfillmentStatus === "delivered").length;
+
+    const rows = pageData.items.length
+      ? pageData.items.map((order) => {
+          const address = order.shippingAddress || {};
+          const items = Array.isArray(order.items) ? order.items : [];
+          const fulfillment = order.fulfillmentStatus || "processing";
+          const tracking = String(order.trackingNumber || "");
+          const trackingLink = /^https?:\/\//i.test(tracking)
+            ? `<a class="admin-tracking-link" href="${escapeHtml(tracking)}" target="_blank" rel="noopener noreferrer">Open tracking link</a>`
+            : "";
+          return `
+            <article class="admin-order" data-order-id="${escapeHtml(String(order.id || ""))}">
+              <header class="admin-order-head">
+                <div>
+                  <h3>#${escapeHtml(String(order.id || ""))}</h3>
+                  <p>${escapeHtml(formatOrderDate(order.createdAt))} · ${escapeHtml(orderStatusLabel(order.status || "pending_payment"))}</p>
+                </div>
+                <strong>${formatPaise(Number(order.totalPaise) || 0)}</strong>
+              </header>
+              <div class="admin-order-grid">
+                <div>
+                  <p class="admin-order-label">Customer</p>
+                  <p><strong>${escapeHtml(String(address.fullName || order.email || "Customer"))}</strong></p>
+                  <p>${escapeHtml(String(address.phone || ""))}</p>
+                  <p>${escapeHtml(String(order.email || ""))}</p>
+                </div>
+                <div>
+                  <p class="admin-order-label">Ship to</p>
+                  <p>${escapeHtml(String(address.address || ""))}</p>
+                  <p>${escapeHtml(String(address.city || ""))} ${escapeHtml(String(address.pin || ""))}</p>
+                </div>
+                <div>
+                  <p class="admin-order-label">Items</p>
+                  ${items.map((item) => `<p>${escapeHtml(String(item.name || "Item"))} × ${Number(item.quantity) || 0}</p>`).join("")}
+                </div>
+                <div>
+                  <p class="admin-order-label">Fulfilment</p>
+                  <select data-admin-fulfillment>
+                    <option value="processing"${fulfillment === "processing" ? " selected" : ""}>Processing / Crafting</option>
+                    <option value="shipped"${fulfillment === "shipped" ? " selected" : ""}>Shipped</option>
+                    <option value="delivered"${fulfillment === "delivered" ? " selected" : ""}>Delivered</option>
+                  </select>
+                  <input data-admin-tracking maxlength="80" placeholder="Tracking number or short URL" value="${escapeHtml(tracking)}">
+                  ${trackingLink}
+                  <button class="account-small-button account-small-button--dark" type="button" data-admin-order-save>Save fulfilment</button>
+                  ${deliveryNoticeHTML("delivery-note--admin")}
+                </div>
+              </div>
+            </article>
+          `;
+        }).join("")
+      : '<p class="admin-status">No orders match this filter.</p>';
 
     return `
       <section class="admin-panel">
+        <div class="admin-kpis">
+          ${adminKpiHTML("Orders", adminOrders.length)}
+          ${adminKpiHTML("Paid", paidCount, "good")}
+          ${adminKpiHTML("Pending", pendingCount, "warn")}
+          ${adminKpiHTML("Shipped", shippedCount)}
+          ${adminKpiHTML("Delivered", deliveredCount, "good")}
+        </div>
         <div class="admin-panel-head">
           <div><p class="admin-eyebrow">Fulfilment</p><h2>Orders <span class="admin-count">${adminOrders.length}</span></h2></div>
+          <div class="admin-head-actions">
+            <button class="account-small-button" type="button" data-admin-orders-export>Export CSV</button>
+            <button class="account-small-button" type="button" data-admin-reload>Refresh</button>
+          </div>
         </div>
-        <div class="admin-order-list">
-          ${adminOrders.map((order) => {
-            const address = order.shippingAddress || {};
-            const items = Array.isArray(order.items) ? order.items : [];
-            const fulfillment = order.fulfillmentStatus || "processing";
-            return `
-              <article class="admin-order" data-order-id="${escapeHtml(String(order.id || ""))}">
-                <header class="admin-order-head">
-                  <div>
-                    <h3>#${escapeHtml(String(order.id || ""))}</h3>
-                    <p>${escapeHtml(formatOrderDate(order.createdAt))} · ${escapeHtml(orderStatusLabel(order.status || "pending_payment"))}</p>
-                  </div>
-                  <strong>${formatPaise(Number(order.totalPaise) || 0)}</strong>
-                </header>
-                <div class="admin-order-grid">
-                  <div>
-                    <p class="admin-order-label">Customer</p>
-                    <p><strong>${escapeHtml(String(address.fullName || order.email || "Customer"))}</strong></p>
-                    <p>${escapeHtml(String(address.phone || ""))}</p>
-                    <p>${escapeHtml(String(order.email || ""))}</p>
-                  </div>
-                  <div>
-                    <p class="admin-order-label">Ship to</p>
-                    <p>${escapeHtml(String(address.address || ""))}</p>
-                    <p>${escapeHtml(String(address.city || ""))} ${escapeHtml(String(address.pin || ""))}</p>
-                  </div>
-                  <div>
-                    <p class="admin-order-label">Items</p>
-                    ${items.map((item) => `<p>${escapeHtml(String(item.name || "Item"))} × ${Number(item.quantity) || 0}</p>`).join("")}
-                  </div>
-                  <div>
-                    <p class="admin-order-label">Fulfilment</p>
-                    <select data-admin-fulfillment>
-                      <option value="processing"${fulfillment === "processing" ? " selected" : ""}>Processing / Crafting</option>
-                      <option value="shipped"${fulfillment === "shipped" ? " selected" : ""}>Shipped</option>
-                      <option value="delivered"${fulfillment === "delivered" ? " selected" : ""}>Delivered</option>
-                    </select>
-                    <input data-admin-tracking maxlength="80" placeholder="Tracking number" value="${escapeHtml(String(order.trackingNumber || ""))}">
-                    <button class="account-small-button account-small-button--dark" type="button" data-admin-order-save>Save fulfilment</button>
-                    ${deliveryNoticeHTML("delivery-note--admin")}
-                  </div>
-                </div>
-              </article>
-            `;
-          }).join("")}
+        <div class="admin-toolbar">
+          <input class="admin-search" data-admin-order-search type="search" placeholder="Search order, customer, phone, tracking" value="${escapeHtml(adminOrderQuery)}">
+          <select class="admin-filter" data-admin-order-status-filter>
+            <option value="all"${adminOrderStatus === "all" ? " selected" : ""}>All payments</option>
+            <option value="paid"${adminOrderStatus === "paid" ? " selected" : ""}>Paid</option>
+            <option value="pending"${adminOrderStatus === "pending" ? " selected" : ""}>Payment pending</option>
+            <option value="failed"${adminOrderStatus === "failed" ? " selected" : ""}>Failed / expired</option>
+          </select>
         </div>
+        <div class="admin-order-list">${rows}</div>
+        ${adminPaginationHTML("orders", pageData)}
       </section>
     `;
   }
@@ -3461,7 +3863,7 @@ if (APP_CHECK_CONFIGURED) {
       return;
     }
 
-    history.pushState(null, "", `${location.pathname}#all-products`);
+    history.pushState(null, "", `?category=${encodeURIComponent(categorySlug(label))}`);
     openCategoryView(label, null);
   }
 
@@ -3519,8 +3921,10 @@ if (APP_CHECK_CONFIGURED) {
     applyView("all-products");
   });
 
-  categoryButtons.forEach((button) => {
-    button.addEventListener("click", () => {
+  if (categoryMenu) {
+    categoryMenu.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-category]");
+      if (!button) return;
       const sub = button.dataset.subSlug;
       if (sub) selectMagazineSub(sub);
       else selectCategory(button.dataset.category);
@@ -3528,7 +3932,7 @@ if (APP_CHECK_CONFIGURED) {
       closeDropdowns();
       allProductsLink.focus();
     });
-  });
+  }
 
   if (subcategoryBar) {
     subcategoryBar.addEventListener("click", (event) => {
@@ -3867,6 +4271,17 @@ if (APP_CHECK_CONFIGURED) {
     }
   });
 
+  document.addEventListener("error", (event) => {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement)) return;
+    const host = image.closest(
+      ".product-media, .product-detail-media, .product-gallery-thumb, .admin-image-preview-grid figure, .cart-drawer-thumb, .cart-item-media, .account-collage-tile"
+    );
+    if (!host) return;
+    image.style.display = "none";
+    host.classList.add("image-missing");
+  }, true);
+
   async function adminMutate(action, message) {
     try {
       await action();
@@ -3891,6 +4306,45 @@ if (APP_CHECK_CONFIGURED) {
 
       if (event.target.closest("[data-admin-reload]")) {
         await loadAdminData();
+        return;
+      }
+
+      const pageButton = event.target.closest("[data-admin-page]");
+      if (pageButton) {
+        const page = Number(pageButton.dataset.adminPage) || 1;
+        if (pageButton.dataset.adminPageKind === "orders") adminOrderPage = page;
+        else adminProductPage = page;
+        renderAdmin();
+        return;
+      }
+
+      if (event.target.closest("[data-admin-orders-export]")) {
+        exportAdminOrdersCsv();
+        return;
+      }
+
+      if (event.target.closest("[data-admin-product-clear]")) {
+        adminProductQuery = "";
+        adminProductFilter = "all";
+        adminProductPage = 1;
+        renderAdmin();
+        return;
+      }
+
+      const saveImagesButton = event.target.closest("[data-admin-save-images]");
+      if (saveImagesButton) {
+        const row = saveImagesButton.closest("[data-product-id]");
+        const id = row?.dataset.productId;
+        const textarea = row?.querySelector("[data-admin-images]");
+        if (!id || !textarea) return;
+        const images = normaliseAdminImageUrls(textarea.value);
+        await adminMutate(
+          () => apiFetch(`/admin/products/${encodeURIComponent(id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ images }),
+          }),
+          "Product images updated."
+        );
         return;
       }
 
@@ -3962,7 +4416,7 @@ if (APP_CHECK_CONFIGURED) {
         subCategory: String(data.get("subCategory") || "").trim(),
         price: Number(data.get("price")),
         description: String(data.get("description") || "").trim(),
-        images: String(data.get("images") || "").split(/[\n,]+/).map((url) => url.trim()).filter(Boolean),
+        images: normaliseAdminImageUrls(data.get("images")),
         madeToOrder,
       };
       if (!madeToOrder) body.stock = Number(data.get("stock") || 0);
@@ -3976,6 +4430,7 @@ if (APP_CHECK_CONFIGURED) {
           stockInput.value = "0";
           stockInput.disabled = true;
         }
+        updateAdminImagePreview(document.getElementById("adminImagePreview"), "");
         adminNotice = "Product added to Firestore.";
         await loadAdminData();
       } catch (error) {
@@ -3986,6 +4441,18 @@ if (APP_CHECK_CONFIGURED) {
     });
 
     adminPage.addEventListener("change", (event) => {
+      if (event.target.matches("[data-admin-product-filter]")) {
+        adminProductFilter = event.target.value;
+        adminProductPage = 1;
+        renderAdmin();
+        return;
+      }
+      if (event.target.matches("[data-admin-order-status-filter]")) {
+        adminOrderStatus = event.target.value;
+        adminOrderPage = 1;
+        renderAdmin();
+        return;
+      }
       if (event.target.id === "adminProductMode") {
         const stock = document.getElementById("adminProductStock");
         if (stock) {
@@ -4004,6 +4471,40 @@ if (APP_CHECK_CONFIGURED) {
           if (made) stock.value = "";
         }
       }
+    });
+
+    adminPage.addEventListener("input", (event) => {
+      const target = event.target;
+      if (target.matches('[name="images"]')) {
+        updateAdminImagePreview(document.getElementById("adminImagePreview"), target.value);
+        return;
+      }
+      if (target.matches("[data-admin-images]")) {
+        const row = target.closest("[data-product-id]");
+        updateAdminImagePreview(row?.querySelector("[data-admin-image-preview]"), target.value);
+        return;
+      }
+      const isProductSearch = target.matches("[data-admin-product-search]");
+      const isOrderSearch = target.matches("[data-admin-order-search]");
+      if (!isProductSearch && !isOrderSearch) return;
+      if (isProductSearch) {
+        adminProductQuery = target.value;
+        adminProductPage = 1;
+      } else {
+        adminOrderQuery = target.value;
+        adminOrderPage = 1;
+      }
+      clearTimeout(adminSearchTimer);
+      adminSearchTimer = setTimeout(() => {
+        if (!adminPage || adminPage.hidden) return;
+        renderAdmin();
+        const selector = isProductSearch ? "[data-admin-product-search]" : "[data-admin-order-search]";
+        const input = adminPage.querySelector(selector);
+        if (input) {
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+      }, 250);
     });
   }
 
